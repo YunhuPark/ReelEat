@@ -49,6 +49,39 @@
 }
 ```
 
+### `POST /analyze/jobs` · `GET /analyze/jobs/{job_id}` (비동기 분석)
+`/analyze` 는 끝날 때까지(10~30초) 응답이 없습니다. 진행 상황을 보여주려면 작업으로 돌립니다.
+
+1. `POST /analyze/jobs` — 본문은 `/analyze` 와 같고, 바로 **202** 와 `job_id` 를 돌려줍니다.
+2. `GET /analyze/jobs/{job_id}` — `poll_after_ms` 간격(기본 1000ms)으로 조회합니다. `poll_after_ms` 가 `null` 이면 끝난 것입니다.
+
+```json
+{
+  "success": true,
+  "job_id": "Qm9x…",
+  "status": "running",
+  "stage": "match",
+  "stages": [
+    { "key": "fetch",   "label": "릴스 불러오기",            "state": "done" },
+    { "key": "caption", "label": "캡션에서 가게 찾기",        "state": "done" },
+    { "key": "frames",  "label": "영상 장면에서 간판 읽기",   "state": "skipped" },
+    { "key": "match",   "label": "네이버 지도에서 위치 맞추기", "state": "active" },
+    { "key": "details", "label": "메뉴·별점 정리",           "state": "pending" }
+  ],
+  "found": 3,
+  "result": null,
+  "error": null,
+  "poll_after_ms": 1000
+}
+```
+
+- `status`: `queued` → `running` → `done` 또는 `failed`
+- `state`: `pending` · `active` · `done` · `skipped` · `failed`. `frames` 는 캡션에서 가게를 못 찾았거나 위치가 비었을 때만 거칩니다.
+- `done` 이면 `result` 에 `/analyze` 성공 응답과 같은 본문이, `failed` 면 `error` 에 표준 실패 응답(아래 표)이 들어갑니다.
+- 작업은 서버 메모리에만 있어 재시작하면 사라집니다(`job_not_found`). 끝난 작업은 1시간 뒤 정리됩니다.
+- 동기 `/analyze` 와 분석 슬롯 3개를 나눠 씁니다. 대기·실행 중인 작업이 `MAX_PENDING_JOBS`(기본 20)개를 넘으면 `server_busy`.
+- 작업 생성은 `/analyze` 와 같은 레이트리밋을 받고, 조회는 토큰만 확인합니다(폴링이 한도를 넘지 않게).
+
 ### `POST /review_summary`
 네이버 블로그 리뷰 AI 요약
 
@@ -79,13 +112,14 @@
 | `reviews_not_found` | 200 | 아니오 | – | 리뷰 요약에 쓸 후기가 없음 |
 | `ai_unavailable` | 200 | 예 | 30–60 | Gemini 과부하·연결 실패 |
 | `service_unavailable` | 200 | 아니오 | – | Gemini 키 누락·거부 등 서버 설정 문제 |
+| `job_not_found` | 404 | 아니오 | – | 없는 작업 id, 만료됐거나 서버 재시작으로 사라짐 |
 | `internal_error` | 500 | 예 | – | 처리하지 못한 예외 |
 
 `success: false` 응답이 HTTP 200으로 오는 것은 기존 앱과의 호환을 위해서입니다. 문구는 `main.py` 의 `ERROR_CODES` 한 곳에서 관리합니다.
 
 ### 인증·레이트리밋
-`/analyze`, `/review_summary` 는 IP당 분당 20회, 서버 전체 분당 120회로 제한됩니다(429 + `Retry-After`).
-`API_TOKEN` 을 설정하면 두 엔드포인트와 `/debug_*` 는 `X-API-Token` 헤더가 필요합니다.
+`/analyze`, `POST /analyze/jobs`, `/review_summary` 는 IP당 분당 20회, 서버 전체 분당 120회로 제한됩니다(429 + `Retry-After`).
+`API_TOKEN` 을 설정하면 이 엔드포인트들과 `GET /analyze/jobs/{job_id}`, `/debug_*` 는 `X-API-Token` 헤더가 필요합니다.
 디버그 라우트(`/debug_search`, `/debug_menu/{place_id}`)는 `ENABLE_DEBUG_ROUTES=1` 일 때만 등록됩니다.
 
 ## 환경 변수
@@ -102,6 +136,7 @@ Railway Variables 탭에서 설정:
 | `ENABLE_DEBUG_ROUTES` | (선택) `1` 일 때만 디버그 라우트 등록 |
 | `RATE_LIMIT_PER_MINUTE` | (선택) IP당 분당 호출 수 (기본 20) |
 | `RATE_LIMIT_GLOBAL_PER_MINUTE` | (선택) 전체 분당 호출 수 (기본 120) |
+| `MAX_PENDING_JOBS` | (선택) 대기·실행 중 분석 작업 최대 수 (기본 20) |
 
 ### 쿠키 갱신 방법 (주기적으로 필요)
 
