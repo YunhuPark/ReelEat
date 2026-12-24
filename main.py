@@ -18,6 +18,7 @@ import tempfile
 import subprocess
 import time
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import requests
 from datetime import datetime, timedelta
 from difflib import SequenceMatcher
@@ -51,6 +52,7 @@ ERROR_CODES: dict[str, tuple[str, bool, int | None]] = {
     "reviews_not_found": ("참고할 방문 후기를 찾지 못했어요.", False, None),
     "ai_unavailable": ("AI 분석 서버가 잠시 바빠요. 잠시 후 다시 시도해주세요.", True, 30),
     "service_unavailable": ("서비스 점검 중이에요. 잠시 후 다시 이용해주세요.", False, None),
+    "job_not_found": ("분석 작업을 찾을 수 없어요. 처음부터 다시 시도해주세요.", False, None),
     "internal_error": ("알 수 없는 오류가 났어요. 잠시 후 다시 시도해주세요.", True, None),
 }
 
@@ -102,7 +104,9 @@ def _env_int(name: str, default: int) -> int:
 
 
 # 비용이 발생하는 엔드포인트 (인증·레이트리밋 대상)
-PROTECTED_PATHS = {"/analyze", "/review_summary"}
+PROTECTED_PATHS = {"/analyze", "/analyze/jobs", "/review_summary"}
+# 작업 조회는 토큰만 확인하고 레이트리밋은 걸지 않는다(1초 간격 폴링이 한도를 넘기므로).
+TOKEN_ONLY_PREFIXES = ("/debug", "/analyze/jobs/")
 RATE_LIMIT_PER_MINUTE = _env_int("RATE_LIMIT_PER_MINUTE", 20)          # IP당 분당 호출 수
 RATE_LIMIT_GLOBAL_PER_MINUTE = _env_int("RATE_LIMIT_GLOBAL_PER_MINUTE", 120)  # 전체 분당 호출 수
 
@@ -147,7 +151,7 @@ async def _security_middleware(request: Request, call_next):
     path = request.url.path
     if path != "/" and path.endswith("/"):
         path = path.rstrip("/")
-    guarded = path in PROTECTED_PATHS or path.startswith("/debug")
+    guarded = path in PROTECTED_PATHS or path.startswith(TOKEN_ONLY_PREFIXES)
 
     if guarded and API_TOKEN:
         provided = request.headers.get("x-api-token", "")
@@ -1482,9 +1486,14 @@ def analyze_reel(request: AnalysisRequest):
     return result
 
 
-def _extract_reel_restaurants(request: AnalysisRequest) -> dict:
+def _no_progress(stage: str, **info):
+    pass
+
+
+def _extract_reel_restaurants(request: AnalysisRequest, progress=_no_progress) -> dict:
     print(f"\n{'='*50}\nAnalyzing: {request.url}")
 
+    progress("fetch")
     text_content, location_tag, thumbnail_url = get_reel_info(request.url)
     if not text_content:
         # 운영자용 원인은 로그에만: 대개 Instagram 쿠키 만료 (README의 쿠키 갱신 절차 참고)
@@ -1494,6 +1503,7 @@ def _extract_reel_restaurants(request: AnalysisRequest) -> dict:
     hashtag_location = _extract_location_from_hashtags(text_content)
     if hashtag_location:
         print(f"Hashtag location hint: {hashtag_location}")
+    progress("caption")
     analysis_result = analyze_text_with_gemini(text_content, location_hint=hashtag_location)
     if not isinstance(analysis_result, dict):
         return error_body("ai_unavailable")
@@ -1501,11 +1511,14 @@ def _extract_reel_restaurants(request: AnalysisRequest) -> dict:
         return error_body(analysis_result["error"], retry_after=analysis_result.get("retry_after"))
 
     restaurants_raw = analysis_result.get("restaurants", [])
+    if restaurants_raw:
+        progress("caption", found=len(restaurants_raw))
 
     # 텍스트에서 식당 못 찾으면 프레임 분석으로 폴백
     frame_info = {}
     if not restaurants_raw:
         print("No restaurants in caption — falling back to frame analysis...")
+        progress("frames")
         frames = extract_frames_from_video(request.url)
         if frames:
             frame_info = analyze_frames_with_gemini(frames)
@@ -1533,6 +1546,7 @@ def _extract_reel_restaurants(request: AnalysisRequest) -> dict:
     needs_fallback = any(not r.get("location") for r in restaurants_raw)
     if needs_fallback and not location_tag and not hashtag_location and not frame_info:
         print("Fallback: analyzing video frames for location...")
+        progress("frames")
         frames = extract_frames_from_video(request.url)
         if frames:
             frame_info = analyze_frames_with_gemini(frames)
@@ -1553,16 +1567,22 @@ def _extract_reel_restaurants(request: AnalysisRequest) -> dict:
     return {"success": True, "thumbnail_url": thumbnail_url, "restaurants_raw": restaurants_raw}
 
 
-def _analyze_reel_inner(request: AnalysisRequest) -> dict:
+def _analyze_reel_inner(request: AnalysisRequest, progress=_no_progress) -> dict:
     # Only caption/frame extraction is shared. Branch selection is request-specific.
     extracted = _get_cache(request.url)
     if extracted is None:
-        extracted = _extract_reel_restaurants(request)
+        extracted = _extract_reel_restaurants(request, progress)
         if not extracted.get("success"):
             return extracted
         _set_cache(request.url, extracted)
+    else:
+        progress("fetch")
+        progress("caption", found=len(extracted["restaurants_raw"]))
     thumbnail_url = extracted["thumbnail_url"]
-    restaurants = []
+
+    # 1) 지점 매칭: 좌표·place_id
+    progress("match", found=len(extracted["restaurants_raw"]))
+    matched = []
     for restaurant in extracted["restaurants_raw"]:
         coords = get_coordinates(
             restaurant.get("location") or "",
@@ -1586,7 +1606,13 @@ def _analyze_reel_inner(request: AnalysisRequest) -> dict:
                 )
                 if pid:
                     coords["place_id"] = pid
+        matched.append((restaurant, coords))
 
+    # 2) 상세: 별점·대표메뉴
+    progress("details")
+    restaurants = []
+    for restaurant, coords in matched:
+        if coords:
             if coords.get("place_id"):
                 rating_data = get_naver_place_rating(coords["place_id"])
                 coords.update(rating_data)
@@ -1604,6 +1630,162 @@ def _analyze_reel_inner(request: AnalysisRequest) -> dict:
         "thumbnail_url": thumbnail_url,
         "restaurants": restaurants,
     }
+
+
+# ── 비동기 분석 작업 ──────────────────────────────────────────────────────────
+# POST /analyze/jobs 는 job_id 를 바로 돌려주고, 분석은 백그라운드에서 돈다.
+# 앱은 GET /analyze/jobs/{job_id} 를 poll_after_ms 간격으로 조회해 단계를 보여준다.
+# 작업은 메모리에만 있다(서버 재시작 시 사라짐). 끝난 작업은 JOB_TTL 뒤 정리된다.
+JOB_STAGES = (
+    ("fetch", "릴스 불러오기"),
+    ("caption", "캡션에서 가게 찾기"),
+    ("frames", "영상 장면에서 간판 읽기"),
+    ("match", "네이버 지도에서 위치 맞추기"),
+    ("details", "메뉴·별점 정리"),
+)
+_STAGE_KEYS = [key for key, _ in JOB_STAGES]
+JOB_TTL = timedelta(hours=1)
+MAX_JOBS = 500
+MAX_PENDING_JOBS = _env_int("MAX_PENDING_JOBS", 20)
+JOB_POLL_MS = 1000
+
+_jobs: dict[str, dict] = {}
+_jobs_lock = threading.Lock()
+_job_executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="analyze-job")
+
+
+def _prune_jobs(now: float):
+    """끝난 지 JOB_TTL 이 지난 작업을 지우고, 그래도 많으면 오래된 끝난 작업부터 지운다."""
+    ttl = JOB_TTL.total_seconds()
+    finished = [jid for jid, j in _jobs.items() if j["status"] in ("done", "failed")]
+    for jid in finished:
+        if now - _jobs[jid]["updated_at"] > ttl:
+            del _jobs[jid]
+    if len(_jobs) >= MAX_JOBS:
+        for jid in sorted((j for j in finished if j in _jobs), key=lambda j: _jobs[j]["updated_at"]):
+            del _jobs[jid]
+            if len(_jobs) < MAX_JOBS:
+                break
+
+
+def _create_job() -> str | None:
+    """새 작업을 등록한다. 대기·실행 중인 작업이 너무 많으면 None."""
+    now = time.time()
+    with _jobs_lock:
+        _prune_jobs(now)
+        pending = sum(1 for j in _jobs.values() if j["status"] in ("queued", "running"))
+        if pending >= MAX_PENDING_JOBS or len(_jobs) >= MAX_JOBS:
+            return None
+        job_id = secrets.token_urlsafe(16)
+        _jobs[job_id] = {
+            "job_id": job_id,
+            "status": "queued",
+            "stage": None,
+            "stages": {key: "pending" for key in _STAGE_KEYS},
+            "found": None,
+            "result": None,
+            "error": None,
+            "created_at": now,
+            "updated_at": now,
+        }
+    return job_id
+
+
+def _job_progress(job_id: str, stage: str, **info):
+    """stage 를 진행 중으로 표시한다. 앞 단계 중 진행 중이던 것은 완료, 거치지 않은 것은 건너뜀."""
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        if not job or stage not in job["stages"]:
+            return
+        stages = job["stages"]
+        for key in _STAGE_KEYS[:_STAGE_KEYS.index(stage)]:
+            if stages[key] == "active":
+                stages[key] = "done"
+            elif stages[key] == "pending":
+                stages[key] = "skipped"
+        if stages[stage] == "pending":
+            stages[stage] = "active"
+        job["status"] = "running"
+        job["stage"] = stage
+        if "found" in info:
+            job["found"] = info["found"]
+        job["updated_at"] = time.time()
+
+
+def _job_finish(job_id: str, result: dict):
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        if not job:
+            return
+        stages = job["stages"]
+        ok = bool(result.get("success"))
+        for key in _STAGE_KEYS:
+            if stages[key] == "active":
+                stages[key] = "done" if ok else "failed"
+            elif stages[key] == "pending":
+                stages[key] = "skipped"
+        job["status"] = "done" if ok else "failed"
+        job["stage"] = None
+        if ok:
+            job["result"] = result
+            job["found"] = len(result.get("restaurants", []))
+        else:
+            job["error"] = result
+        job["updated_at"] = time.time()
+
+
+def _run_job(job_id: str, request: AnalysisRequest):
+    # 동기 /analyze 와 같은 슬롯을 나눠 쓴다. 슬롯이 빌 때까지 queued 로 기다린다.
+    _analyze_semaphore.acquire()
+    try:
+        result = _analyze_reel_inner(
+            request, progress=lambda stage, **info: _job_progress(job_id, stage, **info))
+    except Exception as e:
+        print(f"Analyze job {job_id} crashed: {e!r}")
+        result = error_body("internal_error")
+    finally:
+        _analyze_semaphore.release()
+    _job_finish(job_id, result)
+
+
+def _job_view(job: dict) -> dict:
+    labels = dict(JOB_STAGES)
+    finished = job["status"] in ("done", "failed")
+    return {
+        "success": True,
+        "job_id": job["job_id"],
+        "status": job["status"],
+        "stage": job["stage"],
+        "stages": [{"key": k, "label": labels[k], "state": job["stages"][k]} for k in _STAGE_KEYS],
+        "found": job["found"],
+        "result": deepcopy(job["result"]),
+        "error": deepcopy(job["error"]),
+        "poll_after_ms": None if finished else JOB_POLL_MS,
+    }
+
+
+@app.post("/analyze/jobs")
+def create_analyze_job(request: AnalysisRequest):
+    url = request.url.strip()
+    if not _is_valid_instagram_url(url):
+        return error_body("invalid_url")
+    job_id = _create_job()
+    if job_id is None:
+        return error_body("server_busy")
+    _job_executor.submit(_run_job, job_id, request.model_copy(update={"url": url}))
+    with _jobs_lock:
+        view = _job_view(_jobs[job_id])
+    return JSONResponse(view, status_code=202)
+
+
+@app.get("/analyze/jobs/{job_id}")
+def get_analyze_job(job_id: str):
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        view = _job_view(job) if job else None
+    if view is None:
+        return error_response("job_not_found", 404)
+    return view
 
 
 # ── 디버그 라우트 등록 (ENABLE_DEBUG_ROUTES=1 일 때만) ──────────────────────────
