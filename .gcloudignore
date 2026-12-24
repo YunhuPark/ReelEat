@@ -1,0 +1,6 @@
+# Cloud Build 로 올릴 파일. 비밀 파일과 앱 소스가 올라가지 않게 필요한 것만 연다.
+*
+!Dockerfile
+!.dockerignore
+!main.py
+!requirements.txt

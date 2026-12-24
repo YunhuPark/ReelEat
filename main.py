@@ -255,6 +255,8 @@ def _yt_dlp_attempts() -> list[dict]:
         attempts.append({"cookiefile": COOKIE_FILE, "_label": "cookies.txt"})
     attempts.append({"cookiesfrombrowser": ("chrome",), "_label": "chrome"})
     attempts.append({"cookiesfrombrowser": ("edge",), "_label": "edge"})
+    # 서버에는 브라우저가 없다. 쿠키가 없거나 만료됐어도 공개 릴스는 열릴 수 있다.
+    attempts.append({"_label": "no cookies"})
     return attempts
 
 
@@ -739,7 +741,7 @@ def nominatim_search(query: str) -> dict | None:
     try:
         res = requests.get(
             "https://nominatim.openstreetmap.org/search",
-            headers={"User-Agent": "InstaEat/1.0 (byunhu35@gmail.com)"},
+            headers={"User-Agent": "InstaEat-App/1.0"},
             params={"q": query, "format": "json", "countrycodes": "kr", "limit": 1},
             timeout=10
         )
