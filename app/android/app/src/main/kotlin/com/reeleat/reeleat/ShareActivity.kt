@@ -15,7 +15,7 @@ class ShareActivity : FlutterActivity() {
             ?.getStringExtra(Intent.EXTRA_TEXT)
             .orEmpty()
             .take(2000)
-        return "/share?text=" + Uri.encodeComponent(text)
+        return "/share?text=" + Uri.encode(text)
     }
 
     override fun getBackgroundMode(): BackgroundMode = BackgroundMode.transparent
