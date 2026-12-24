@@ -60,6 +60,29 @@
 ### `GET /health`
 서버 상태 확인. 쿠키 만료일 같은 상세 정보는 반환하지 않고 `ok` / `degraded` 만 노출합니다.
 
+### 실패 응답과 에러 코드
+실패하면 모든 엔드포인트가 같은 모양으로 응답합니다. 앱은 `code` 로 분기하고, `message` 는 사용자에게 그대로 보여줘도 되는 문구입니다. 쿠키 만료·API 키 오류 같은 운영자용 원인은 서버 로그에만 남기고 응답에는 싣지 않습니다.
+
+```json
+{ "success": false, "code": "ai_unavailable", "message": "AI 분석 서버가 잠시 바빠요. 잠시 후 다시 시도해주세요.", "retryable": true, "retry_after": 60 }
+```
+
+| code | HTTP | retryable | retry_after | 언제 |
+|------|------|-----------|-------------|------|
+| `invalid_request` | 422 | 아니오 | – | 요청 본문 형식 오류 |
+| `unauthorized` | 401 | 아니오 | – | `X-API-Token` 누락·불일치 |
+| `rate_limited` | 429 | 예 | 60 | IP·전체 호출 한도 초과 (`Retry-After` 헤더 포함) |
+| `invalid_url` | 200 | 아니오 | – | 인스타그램 reel/p/tv 링크가 아님 |
+| `server_busy` | 200 | 예 | 15 | 동시 분석 슬롯이 모두 사용 중 |
+| `source_unavailable` | 200 | 예 | – | 릴스를 불러오지 못함 (대개 Instagram 쿠키 만료) |
+| `not_found` | 200 | 아니오 | – | 캡션·영상 장면 모두에서 가게를 못 찾음 |
+| `reviews_not_found` | 200 | 아니오 | – | 리뷰 요약에 쓸 후기가 없음 |
+| `ai_unavailable` | 200 | 예 | 30–60 | Gemini 과부하·연결 실패 |
+| `service_unavailable` | 200 | 아니오 | – | Gemini 키 누락·거부 등 서버 설정 문제 |
+| `internal_error` | 500 | 예 | – | 처리하지 못한 예외 |
+
+`success: false` 응답이 HTTP 200으로 오는 것은 기존 앱과의 호환을 위해서입니다. 문구는 `main.py` 의 `ERROR_CODES` 한 곳에서 관리합니다.
+
 ### 인증·레이트리밋
 `/analyze`, `/review_summary` 는 IP당 분당 20회, 서버 전체 분당 120회로 제한됩니다(429 + `Retry-After`).
 `API_TOKEN` 을 설정하면 두 엔드포인트와 `/debug_*` 는 `X-API-Token` 헤더가 필요합니다.

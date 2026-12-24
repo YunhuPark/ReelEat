@@ -4,6 +4,7 @@ __pycache__/
 *.log
 *.txt.bak
 test_*.py
+!tests/test_*.py
 test_*.txt
 backend_err.log
 backend.log
