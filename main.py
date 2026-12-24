@@ -1,4 +1,5 @@
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from dotenv import load_dotenv
@@ -32,6 +33,58 @@ NAVER_SEARCH_CLIENT_ID = os.environ.get("NAVER_CLIENT_ID", "")
 NAVER_SEARCH_CLIENT_SECRET = os.environ.get("NAVER_CLIENT_SECRET", "")
 
 app = FastAPI()
+
+# ── 에러 코드 ─────────────────────────────────────────────────────────────────
+# 모든 실패 응답은 같은 모양이다:
+#   {"success": false, "code": "...", "message": "...", "retryable": bool, "retry_after": int | null}
+# 앱은 code 로 분기하고, message 는 그대로 보여줘도 되는 사용자용 문구다.
+# 운영자용 원인(쿠키 만료, API 키 오류 등)은 로그에만 남기고 응답에 싣지 않는다.
+# code -> (기본 문구, 재시도해볼 만한가, 기본 retry_after 초)
+ERROR_CODES: dict[str, tuple[str, bool, int | None]] = {
+    "invalid_request": ("요청 형식이 올바르지 않아요.", False, None),
+    "unauthorized": ("인증이 필요해요.", False, None),
+    "rate_limited": ("요청이 너무 많아요. 잠시 후 다시 시도해주세요.", True, 60),
+    "invalid_url": ("인스타그램 릴스 링크가 아니에요. reel·p·tv 링크를 넣어주세요.", False, None),
+    "server_busy": ("지금 분석 요청이 몰렸어요. 잠시 후 다시 시도해주세요.", True, 15),
+    "source_unavailable": ("지금은 이 릴스를 불러올 수 없어요. 잠시 후 다시 시도해주세요.", True, None),
+    "not_found": ("릴스에서 가게 정보를 찾지 못했어요.", False, None),
+    "reviews_not_found": ("참고할 방문 후기를 찾지 못했어요.", False, None),
+    "ai_unavailable": ("AI 분석 서버가 잠시 바빠요. 잠시 후 다시 시도해주세요.", True, 30),
+    "service_unavailable": ("서비스 점검 중이에요. 잠시 후 다시 이용해주세요.", False, None),
+    "internal_error": ("알 수 없는 오류가 났어요. 잠시 후 다시 시도해주세요.", True, None),
+}
+
+
+def error_body(code: str, retry_after: int | None = None) -> dict:
+    """표준 실패 응답 본문. 모르는 code 는 internal_error 로 바꾼다."""
+    if code not in ERROR_CODES:
+        print(f"Unknown error code: {code!r}")
+        code = "internal_error"
+    message, retryable, default_retry = ERROR_CODES[code]
+    return {
+        "success": False,
+        "code": code,
+        "message": message,
+        "retryable": retryable,
+        "retry_after": retry_after if retry_after is not None else default_retry,
+    }
+
+
+def error_response(code: str, status_code: int, retry_after: int | None = None) -> JSONResponse:
+    body = error_body(code, retry_after)
+    headers = {"Retry-After": str(body["retry_after"])} if body["retry_after"] else None
+    return JSONResponse(body, status_code=status_code, headers=headers)
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error_handler(request: Request, exc: RequestValidationError):
+    return error_response("invalid_request", 422)
+
+
+@app.exception_handler(Exception)
+async def _unhandled_error_handler(request: Request, exc: Exception):
+    print(f"Unhandled error on {request.url.path}: {exc!r}")
+    return error_response("internal_error", 500)
 
 # ── 보안 설정 ──────────────────────────────────────────────────────────────────
 # 디버그 라우트는 운영(기본)에서 비활성. 필요할 때만 ENABLE_DEBUG_ROUTES=1.
@@ -99,14 +152,10 @@ async def _security_middleware(request: Request, call_next):
     if guarded and API_TOKEN:
         provided = request.headers.get("x-api-token", "")
         if not secrets.compare_digest(provided, API_TOKEN):
-            return JSONResponse({"success": False, "message": "인증이 필요합니다."}, status_code=401)
+            return error_response("unauthorized", 401)
 
     if path in PROTECTED_PATHS and _rate_limit_exceeded(_client_ip(request)):
-        return JSONResponse(
-            {"success": False, "message": "요청이 너무 많습니다. 잠시 후 다시 시도해주세요."},
-            status_code=429,
-            headers={"Retry-After": "60"},
-        )
+        return error_response("rate_limited", 429)
 
     return await call_next(request)
 
@@ -254,7 +303,8 @@ def _extract_location_from_hashtags(text: str) -> str | None:
 
 def analyze_text_with_gemini(text: str, location_hint: str = None) -> dict:
     if not client:
-        return {"error": "Gemini API Key not set"}
+        print("Gemini API key not set")
+        return {"error": "service_unavailable"}
 
     hint_line = (f'\nLOCATION HINT (from hashtags): "{location_hint}" — '
                  f'use as location for any restaurant if no explicit address is found'
@@ -309,7 +359,8 @@ Return JSON:
                               or "overloaded" in err.lower())
                 if is_key_error:
                     # API 키 문제 - 재시도해도 소용없음, 즉시 실패
-                    return {"error": "key_error", "message": "AI API 키 오류입니다. 관리자에게 문의하세요.", "retry_after": 0}
+                    print("Gemini API key rejected - rotate GEMINI_API_KEY")
+                    return {"error": "service_unavailable"}
                 elif is_rate:
                     hit_rate_limit = True
                     if attempt == 0:
@@ -320,8 +371,8 @@ Return JSON:
                     continue
                 break  # 이 모델 실패 → 다음 모델 시도
     if hit_rate_limit:
-        return {"error": "rate_limited", "message": "AI 분석 서버가 잠시 과부하 상태예요. 1분 후 다시 시도해주세요.", "retry_after": 60}
-    return {"error": "unavailable", "message": "AI 서버에 일시적으로 연결할 수 없어요. 잠시 후 다시 시도해주세요.", "retry_after": 30}
+        return {"error": "ai_unavailable", "retry_after": 60}
+    return {"error": "ai_unavailable", "retry_after": 30}
 
 def _parse_gemini_json(text: str) -> dict:
     content = text.replace("```json", "").replace("```", "").strip()
@@ -1359,7 +1410,10 @@ def get_review_summary(request: ReviewRequest):
     snippets = fetch_blog_review_snippets(request.name, request.address, request.place_id)
     print(f"Snippets found: {len(snippets)}")
     if not snippets:
-        return {"success": False, "message": "블로그 후기를 찾을 수 없습니다"}
+        return error_body("reviews_not_found")
+    if not client:
+        print("Gemini API key not set")
+        return error_body("service_unavailable")
 
     review_text = "\n".join(f"- {s}" for s in snippets)
     prompt = f"""
@@ -1398,8 +1452,8 @@ def get_review_summary(request: ReviewRequest):
                 time.sleep(3)
             continue
     if hit_rate_limit:
-        return {"success": False, "message": "AI 서버 일시 과부하, 잠시 후 재시도", "retry_after": 60}
-    return {"success": False, "message": "AI 서버 연결 실패, 잠시 후 재시도"}
+        return error_body("ai_unavailable", retry_after=60)
+    return error_body("ai_unavailable")
 
 
 def debug_menu(place_id: str):
@@ -1414,11 +1468,11 @@ def analyze_reel(request: AnalysisRequest):
 
     # URL 검증
     if not _is_valid_instagram_url(url):
-        return {"success": False, "message": "유효하지 않은 Instagram URL입니다. reel/p/tv 링크를 사용하세요."}
+        return error_body("invalid_url")
 
     # 동시 요청 제한 (슬롯 없으면 즉시 거절)
     if not _analyze_semaphore.acquire(blocking=False):
-        return {"success": False, "message": "현재 분석 요청이 많습니다. 잠시 후 다시 시도해주세요."}
+        return error_body("server_busy")
 
     try:
         result = _analyze_reel_inner(request)
@@ -1433,17 +1487,18 @@ def _extract_reel_restaurants(request: AnalysisRequest) -> dict:
 
     text_content, location_tag, thumbnail_url = get_reel_info(request.url)
     if not text_content:
-        return {"success": False, "message": "릴스 정보 추출 실패. 쿠키가 만료됐거나 Instagram 로그인이 필요합니다. Chrome을 완전히 종료 후 재시도하거나 cookies.txt를 재발급하세요."}
+        # 운영자용 원인은 로그에만: 대개 Instagram 쿠키 만료 (README의 쿠키 갱신 절차 참고)
+        print("Reel fetch failed - Instagram cookies may be expired (see README)")
+        return error_body("source_unavailable")
 
     hashtag_location = _extract_location_from_hashtags(text_content)
     if hashtag_location:
         print(f"Hashtag location hint: {hashtag_location}")
     analysis_result = analyze_text_with_gemini(text_content, location_hint=hashtag_location)
-    if not isinstance(analysis_result, dict) or "error" in analysis_result:
-        resp = {"success": False, "message": analysis_result.get("message", "AI 분석에 실패했어요. 잠시 후 다시 시도해주세요.")}
-        if "retry_after" in analysis_result:
-            resp["retry_after"] = analysis_result["retry_after"]
-        return resp
+    if not isinstance(analysis_result, dict):
+        return error_body("ai_unavailable")
+    if "error" in analysis_result:
+        return error_body(analysis_result["error"], retry_after=analysis_result.get("retry_after"))
 
     restaurants_raw = analysis_result.get("restaurants", [])
 
@@ -1458,7 +1513,7 @@ def _extract_reel_restaurants(request: AnalysisRequest) -> dict:
             restaurants_raw = [frame_info]
             frame_info = {}  # 이미 사용됨
         else:
-            return {"success": False, "message": "릴스에서 식당 정보를 찾을 수 없습니다. 캡션에 식당 이름이나 위치를 포함해보세요."}
+            return error_body("not_found")
 
     # Normalize menu items (Gemini sometimes returns dicts instead of strings)
     for restaurant in restaurants_raw:
