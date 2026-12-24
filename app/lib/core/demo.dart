@@ -28,7 +28,23 @@ class DemoReelApi implements ReelApi {
       lat: 37.5446, lng: 127.0557, placeId: 'demo-2', rating: 4.6, reviewCount: 1203,
       menu: ['소금빵 3,500원', '크림치즈 바게트 6,800원'],
     ),
-    Place(name: '바사식당', category: '한식', address: '연남동'),
+    Place(
+      name: '바사식당 연남점', category: '한식', address: '서울 마포구 연남동 (예시)',
+      lat: 37.5640, lng: 126.9231, placeId: 'demo-3', rating: 4.3, reviewCount: 356,
+      menu: ['김치찌개 9,000원'],
+      match: PlaceMatch(level: MatchLevel.unsure, reason: 'branches', name: '바사식당', area: '마포', candidates: _branches),
+    ),
+    Place(name: '아자떡볶이', category: '분식', address: '망원동',
+        match: PlaceMatch(level: MatchLevel.none, reason: 'not_found', name: '아자떡볶이', area: '망원동')),
+  ];
+
+  static const _branches = [
+    Candidate(Place(name: '바사식당 연남점', category: '한식', address: '서울 마포구 연남동 (예시)',
+        lat: 37.5640, lng: 126.9231, placeId: 'demo-3'), inArea: true),
+    Candidate(Place(name: '바사식당 홍대점', category: '한식', address: '서울 마포구 서교동 (예시)',
+        lat: 37.5536, lng: 126.9216), inArea: true),
+    Candidate(Place(name: '바사식당 본점', category: '한식', address: '서울 종로구 익선동 (예시)',
+        lat: 37.5743, lng: 126.9896)),
   ];
 
   @override
@@ -79,7 +95,16 @@ class DemoReelApi implements ReelApi {
     );
   }
 
-  static Place _from(Place p, String url) => Place.fromJson({...p.toJson(), 'reelUrl': url})!;
+  static Place _from(Place p, String url) => p.inReel(Place(name: '', reelUrl: url), match: p.match);
+
+  @override
+  Future<Place> details(Place candidate) async {
+    await Future<void>.delayed(step);
+    return Place.fromJson({
+      ...candidate.toJson(),
+      'placeId': 'demo-${candidate.name}', 'rating': 4.1, 'reviewCount': 128, 'menu': ['된장찌개 9,000원'],
+    })!;
+  }
 
   @override
   Future<List<Place>> lookup(String name, {LatLng? at, String? reelUrl}) async {

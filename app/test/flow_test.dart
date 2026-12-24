@@ -118,6 +118,71 @@ void main() {
     expect(find.text('이 릴스에서 1곳을 찾았어요'), findsOneWidget);
   });
 
+  testWidgets('지점이 여럿이면 확인을 받고, 고른 지점을 저장한다', (t) async {
+    const full = Place(name: '사아돈카츠 홍대점', address: '서울 마포구 서교동', lat: 37.55, lng: 126.92, placeId: '32', menu: ['우동 8,000원']);
+    final api = FakeApi(starts: [done('a', [branches])], detail: [full]);
+    final app = await open(t, api: api);
+    await submitLink(t, reel);
+    expect(find.text('사아돈카츠'), findsOneWidget); // 지점 이름을 단정하지 않는다
+    expect(find.textContaining('12,000원'), findsNothing);
+    expect(find.text('저장할 곳을 골라주세요'), findsOneWidget);
+
+    await tapText(t, '사아돈카츠');
+    expect(find.text('어느 지점인가요?'), findsOneWidget);
+    expect(find.text('릴스에 나온 지역이에요'), findsOneWidget);
+    await t.pageBack();
+    await settle(t);
+    expect(find.text('저장할 곳을 골라주세요'), findsOneWidget); // 그냥 닫으면 그대로
+
+    await tapText(t, '사아돈카츠');
+    await tapText(t, '사아돈카츠 홍대점');
+    await tapText(t, '이 가게로 고르기');
+    expect(api.asked.single.name, '사아돈카츠 홍대점');
+    expect(find.textContaining('우동 8,000원'), findsOneWidget);
+
+    await tapText(t, '다른 지점으로 바꾸기'); // 마음이 바뀌어도 다시 고를 수 있다
+    await tapText(t, '사아돈카츠 연남점');
+    await t.pageBack();
+    await settle(t);
+    await tapText(t, '1곳 저장하기');
+    expect((app.store.places.single.id, app.store.places.single.reelUrl), ('n:32', branches.reelUrl));
+  });
+
+  testWidgets('첫 후보는 다시 묻지 않고, 상세를 못 받아도 고를 수 있다', (t) async {
+    final api = FakeApi(starts: [done('a', [branches])], detail: [ApiError.network]);
+    final app = await open(t, api: api);
+    await submitLink(t, reel);
+    await tapText(t, '사아돈카츠');
+    await tapText(t, '이 가게로 고르기');
+    expect(api.asked, isEmpty);
+    expect(find.textContaining('로스카츠 12,000원'), findsOneWidget);
+    await tapText(t, '다른 지점으로 바꾸기');
+    await tapText(t, '사아돈카츠 홍대점');
+    await tapText(t, '이 가게로 고르기');
+    await tapText(t, '1곳 저장하기');
+    expect(app.store.places.single.name, '사아돈카츠 홍대점');
+  });
+
+  testWidgets('지도에 없으면 이름으로 직접 찾아 바꾼다', (t) async {
+    const lost = Place(name: '바사식당', address: '연남동', match: PlaceMatch(level: MatchLevel.none, name: '바사식당', area: '연남동'));
+    final api = FakeApi(starts: [done('a', [noodle, lost])],
+        lookups: [const ApiError('place_not_found', '그런 가게가 없어요'), [branches]]);
+    final app = await open(t, api: api, textScale: 1.6);
+    await submitLink(t, reel);
+    await tapText(t, '이름으로 직접 찾기');
+    expect(find.text('어떤 가게인가요?'), findsOneWidget);
+    expect(find.text('이 가게로 고르기'), findsNothing);
+    await t.enterText(find.byType(TextField).last, '사아돈카츠');
+    await settle(t);
+    await tapText(t, '이 이름으로 찾기');
+    expect(find.text('그런 가게가 없어요'), findsOneWidget);
+    await tapText(t, '이 이름으로 찾기');
+    expect(find.text('어느 지점인가요?'), findsOneWidget);
+    await tapText(t, '이 가게로 고르기');
+    await tapText(t, '2곳 저장하기');
+    expect(app.store.places.map((p) => p.name), ['가나국수', '사아돈카츠 연남점']);
+  });
+
   testWidgets('저장함에서 지우고 되돌린다', (t) async {
     final app = await open(t, api: FakeApi(), saved: [noodle, bakery]);
     await tapText(t, '저장함');
