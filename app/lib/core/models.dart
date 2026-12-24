@@ -6,6 +6,63 @@ String? _text(Object? v) {
   return t.isEmpty ? null : t;
 }
 
+/// 서버가 고른 지점을 얼마나 믿을 수 있나.
+enum MatchLevel {
+  sure,
+
+  /// 같은 이름이 여러 곳이거나 이름·지역이 어긋난다. 사용자가 확인해야 한다.
+  unsure,
+
+  /// 지도에서 가게를 못 찾았다.
+  none,
+}
+
+/// 고를 수 있는 지점 하나.
+class Candidate {
+  const Candidate(this.place, {this.inArea = false});
+
+  final Place place;
+
+  /// 릴스에 나온 지역에 있다.
+  final bool inArea;
+}
+
+/// 릴스에서 읽은 이름·지역과, 지도에서 찾은 후보들.
+class PlaceMatch {
+  const PlaceMatch({required this.level, this.reason, this.name, this.area, this.candidates = const []});
+
+  final MatchLevel level;
+  final String? reason;
+  final String? name;
+  final String? area;
+
+  /// 그럴듯한 순서. 첫 번째가 서버가 고른 곳이다.
+  final List<Candidate> candidates;
+
+  static PlaceMatch? fromApi(Object? json) {
+    if (json is! Map) return null;
+    final query = json['query'] is Map ? json['query'] as Map : const {};
+    final byId = <String, Candidate>{};
+    if (json['candidates'] is List) {
+      for (final c in json['candidates'] as List) {
+        final p = Place.fromApi({'coordinates': c});
+        if (p != null) byId.putIfAbsent(p.id, () => Candidate(p, inArea: (c as Map)['location_match'] == true));
+      }
+    }
+    return PlaceMatch(
+      level: switch (json['confidence']) {
+        'low' => MatchLevel.unsure,
+        'none' => MatchLevel.none,
+        _ => MatchLevel.sure,
+      },
+      reason: _text(json['reason']),
+      name: _text(query['name']),
+      area: _text(query['location']),
+      candidates: byId.values.toList(),
+    );
+  }
+}
+
 /// 저장한(또는 저장할) 가게 하나.
 class Place {
   const Place({
@@ -23,6 +80,7 @@ class Place {
     this.savedAt,
     this.visited = false,
     this.listName,
+    this.match,
   });
 
   final String name;
@@ -42,6 +100,11 @@ class Place {
   /// 내가 만든 리스트 이름. null 이면 기본(가고싶어요)에만 있다.
   final String? listName;
 
+  /// 결과 화면에서만 쓴다. 저장하면 사라진다([copyWith], [toJson]).
+  final PlaceMatch? match;
+
+  bool get needsCheck => match?.level == MatchLevel.unsure;
+
   /// 같은 가게인지 가르는 값. 네이버 장소 번호가 없으면 이름과 주소로 본다.
   String get id => placeId != null ? 'n:$placeId' : 't:$name|${address ?? ''}';
 
@@ -56,11 +119,14 @@ class Place {
     final name = _text(data['name']) ?? _text(at['name']);
     if (name == null) return null;
     final lat = _double(at['lat']), lng = _double(at['lng']);
-    final located = lat != null && lng != null && (lat != 0 || lng != 0);
+    final match = PlaceMatch.fromApi(item['match']);
+    // 가게를 못 찾으면 서버는 동네 좌표만 준다. 가게 위치로 쓰면 거리와 지도가 틀린다.
+    final found = match?.level != MatchLevel.none;
+    final located = found && lat != null && lng != null && (lat != 0 || lng != 0);
     return Place(
       name: name,
       category: _text(data['category']) ?? _text(at['category']),
-      address: _text(at['full_address']) ?? _text(data['location']),
+      address: (found ? _text(at['full_address']) : null) ?? _text(data['location']),
       lat: located ? lat : null,
       lng: located ? lng : null,
       placeId: _text(at['place_id']?.toString()),
@@ -73,8 +139,25 @@ class Place {
       ],
       reelUrl: reelUrl,
       thumbnailUrl: thumbnailUrl,
+      match: match,
     );
   }
+
+  /// 이 가게를 [source] 와 같은 릴스에서 나온 것으로 만든다.
+  Place inReel(Place source, {PlaceMatch? match}) => Place(
+        name: name,
+        category: category ?? source.category,
+        address: address,
+        lat: lat,
+        lng: lng,
+        placeId: placeId,
+        rating: rating,
+        reviewCount: reviewCount,
+        menu: menu,
+        reelUrl: source.reelUrl,
+        thumbnailUrl: source.thumbnailUrl,
+        match: match,
+      );
 
   static Place? fromJson(Object? json) {
     if (json is! Map || _text(json['name']) == null) return null;

@@ -6,7 +6,7 @@
 
 - 인스타그램 릴스 URL 입력 → 식당 이름, 위치, 메뉴 자동 추출
 - 네이버 지도 연동으로 실제 메뉴 및 리뷰 요약 제공
-- GPS 기반 가장 가까운 지점 매칭 (프랜차이즈 대응)
+- 릴스에 나온 지역 → 내 위치 순으로 지점 매칭, 애매하면 후보를 주고 확인 (프랜차이즈 대응)
 - 캡션 없는 릴스도 영상 프레임 분석으로 위치 추정
 
 ## 기술 스택
@@ -48,6 +48,33 @@
   "thumbnail_url": "https://..."
 }
 ```
+
+#### 매칭 정보 (`restaurants[].match`)
+찾은 가게를 얼마나 믿을 수 있는지와 다른 후보를 함께 돌려줍니다. 분석·작업·`/places/lookup` 응답이 모두 같습니다.
+
+```json
+"match": {
+  "confidence": "low",
+  "reason": "branches",
+  "query": { "name": "가나돈카츠", "location": "마포구" },
+  "candidates": [
+    { "name": "가나돈카츠 연남점", "full_address": "서울특별시 마포구 …", "lat": 37.56, "lng": 126.92,
+      "place_id": "12345678", "category": "일식", "location_match": true }
+  ]
+}
+```
+
+| confidence | reason | 뜻 | 앱 |
+|----|----|----|----|
+| `high` | `null` | 한 곳으로 좁혀짐 | 미리 선택 |
+| `low` | `branches` | 같은 이름이 여러 곳인데 지역으로 가려지지 않음 | 사용자에게 확인 |
+| `low` | `similar_name` | 이름이 조금 다른 가게 | 사용자에게 확인 |
+| `low` | `other_area` | 릴스에 나온 지역이 아닌 곳에서 찾음 | 사용자에게 확인 |
+| `none` | `area_only` | 가게는 못 찾음. `coordinates` 는 동네 위치일 뿐 | 위치 모름으로 표시 |
+| `none` | `not_found` | 지도에 없음 | 위치 모름으로 표시 |
+
+- `candidates` 는 그럴듯한 순서로 최대 5곳이고, 첫 번째가 `coordinates` 의 가게입니다. 네이버 지역 검색에서 나온 경우에만 있습니다.
+- 지역이 "전국"처럼 적힌 릴스는 내 위치에서 가장 가까운 지점을 `high` 로 고릅니다.
 
 ### `POST /analyze/jobs` · `GET /analyze/jobs/{job_id}` (비동기 분석)
 `/analyze` 는 끝날 때까지 응답이 없습니다. 진행 상황을 보여주려면 작업으로 돌립니다.
@@ -99,6 +126,10 @@
 ```
 
 응답의 `restaurants` 항목은 분석 결과와 같은 모양이고, 없으면 `place_not_found` 입니다.
+`"가나돈카츠 연남"` 처럼 동네를 붙여 적어 통째로 안 나오면, 끝 단어를 지역으로 보고 다시 찾습니다.
+
+### `POST /places/details`
+사용자가 고른 후보의 메뉴·별점을 채웁니다. `match.candidates` 항목을 그대로 보내면 됩니다. 응답은 `/places/lookup` 과 같은 모양입니다.
 
 ### `GET /health`
 서버 상태 확인. 쿠키 만료일 같은 상세 정보는 반환하지 않고 `ok` / `degraded` 만 노출합니다.
@@ -129,7 +160,7 @@
 `success: false` 응답이 HTTP 200으로 오는 것은 기존 앱과의 호환을 위해서입니다. 문구는 `main.py` 의 `ERROR_CODES` 한 곳에서 관리합니다.
 
 ### 인증·레이트리밋
-`/analyze`, `POST /analyze/jobs`, `/places/lookup`, `/review_summary` 는 IP당 분당 20회, 서버 전체 분당 120회로 제한됩니다(429 + `Retry-After`).
+`/analyze`, `POST /analyze/jobs`, `/places/lookup`, `/places/details`, `/review_summary` 는 IP당 분당 20회, 서버 전체 분당 120회로 제한됩니다(429 + `Retry-After`).
 `API_TOKEN` 을 설정하면 이 엔드포인트들과 `GET /analyze/jobs/{job_id}`, `/debug_*` 는 `X-API-Token` 헤더가 필요합니다.
 디버그 라우트(`/debug_search`, `/debug_menu/{place_id}`)는 `ENABLE_DEBUG_ROUTES=1` 일 때만 등록됩니다.
 

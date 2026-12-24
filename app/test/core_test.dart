@@ -57,6 +57,50 @@ void main() {
     expect(Place.fromJson(jsonDecode(jsonEncode(p.toJson())))!.toJson(), p.toJson());
   });
 
+  test('매칭 정보를 읽고, 동네 좌표만 온 가게는 위치를 모르는 것으로 본다', () {
+    final places = placesFrom([
+      {
+        'data': {'name': '사아돈카츠 연남점'},
+        'coordinates': {'lat': 37.5, 'lng': 126.9, 'full_address': '서울 마포구', 'place_id': '31'},
+        'match': {
+          'confidence': 'low', 'reason': 'branches', 'query': {'name': '사아돈카츠', 'location': null},
+          'candidates': [
+            {'name': '사아돈카츠 연남점', 'full_address': '서울 마포구', 'lat': 37.5, 'lng': 126.9, 'place_id': '31', 'location_match': true},
+            {'name': '사아돈카츠 홍대점', 'full_address': '서울 마포구 서교동', 'lat': 37.6, 'lng': 126.9, 'place_id': null, 'location_match': false},
+            '이상한 값',
+          ],
+        },
+      },
+      {
+        'data': {'name': '바사식당', 'location': '연남동'},
+        'coordinates': {'lat': 37.5, 'lng': 126.9, 'full_address': '긴 동네 주소'},
+        'match': {'confidence': 'none', 'reason': 'area_only', 'query': {'name': '바사식당', 'location': '연남동'}, 'candidates': []},
+      },
+    ]);
+    final m = places.first.match!;
+    expect((places.first.needsCheck, m.name, m.area), (true, '사아돈카츠', null));
+    expect(m.candidates.map((c) => (c.place.id, c.inArea)), [('n:31', true), ('t:사아돈카츠 홍대점|서울 마포구 서교동', false)]);
+    expect(m.candidates.first.place.id, places.first.id);
+    expect((places.last.located, places.last.address, places.last.needsCheck), (false, '연남동', false));
+    expect(places.first.copyWith(visited: true).match, isNull);
+  });
+
+  test('고른 후보를 서버가 받는 모양으로 보낸다', () async {
+    late http.Request seen;
+    final api = HttpReelApi('http://server', client: MockClient((r) async {
+      seen = r;
+      return json({'success': true, 'restaurants': [
+        {'data': {'name': hongdae.name, 'menu': ['우동 8,000원']}, 'coordinates': {'place_id': '32', 'rating': 4.2}},
+      ]});
+    }));
+    final p = await api.details(hongdae);
+    expect((p.placeId, p.rating, p.menu.single), ('32', 4.2, '우동 8,000원'));
+    expect(seen.url.path, '/places/details');
+    expect(jsonDecode(seen.body), {
+      'name': hongdae.name, 'full_address': hongdae.address, 'lat': 37.55, 'lng': 126.92, 'place_id': null, 'category': '일식',
+    });
+  });
+
   test('서버가 모르는 단계 상태를 보내도 죽지 않는다', () {
     final job = AnalyzeJob.fromJson({
       'job_id': 'j', 'status': 'running',

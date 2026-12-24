@@ -105,7 +105,7 @@ def _env_int(name: str, default: int) -> int:
 
 
 # 비용이 발생하는 엔드포인트 (인증·레이트리밋 대상)
-PROTECTED_PATHS = {"/analyze", "/analyze/jobs", "/places/lookup", "/review_summary"}
+PROTECTED_PATHS = {"/analyze", "/analyze/jobs", "/places/lookup", "/places/details", "/review_summary"}
 # 작업 조회는 토큰만 확인하고 레이트리밋은 걸지 않는다(1초 간격 폴링이 한도를 넘기므로).
 TOKEN_ONLY_PREFIXES = ("/debug", "/analyze/jobs/")
 RATE_LIMIT_PER_MINUTE = _env_int("RATE_LIMIT_PER_MINUTE", 20)          # IP당 분당 호출 수
@@ -566,129 +566,151 @@ def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
     return 6371.0 * 2 * math.asin(min(1.0, math.sqrt(a)))
 
 
+def _plain(text: str | None) -> str:
+    return re.sub(r'<[^>]+>', '', text or '').strip()
+
+
+def _name_key(text: str | None) -> str:
+    """이름 비교용: 태그·공백·기호를 빼고 소문자로."""
+    return re.sub(r'[^가-힣a-zA-Z0-9]', '', _plain(text)).lower()
+
+
+def _looks_like_food(item: dict) -> bool:
+    raw = item.get("category", "")
+    return "음식" in raw or map_naver_category(raw) is not None
+
+
+def _same_name_items(items: list, name: str) -> tuple[list, bool]:
+    """이름이 맞는 검색 결과와, 이름이 그대로 들어 있는지. 그런 것이 없으면 아주 비슷한 하나만 준다."""
+    key = _name_key(name)
+    if not key:
+        return [], False
+    seen: set = set()
+    exact: list = []
+    best_item, best_score = None, 0.0
+    for item in items:
+        item_key = _name_key(item.get("title"))
+        where = (item_key, _plain(item.get("roadAddress") or item.get("address")))
+        if not item_key or where in seen:
+            continue
+        seen.add(where)
+        if key in item_key:
+            exact.append(item)
+        elif item_key in key:
+            continue  # 검색어 일부만 맞은 결과 → 키워드 오매칭 차단
+        else:
+            score = _name_similarity(key, item_key)
+            if score > best_score:
+                best_item, best_score = item, score
+    if exact:
+        # 이름이 겹치는 미용실 같은 곳은, 음식점이 하나라도 있으면 뺀다
+        return [it for it in exact if _looks_like_food(it)] or exact, True
+    if best_item and best_score >= 0.85:
+        return [best_item], False
+    return [], False
+
+
+_PROVINCES = {"충북": "충청북", "충남": "충청남", "전북": "전라북", "전남": "전라남",
+              "경북": "경상북", "경남": "경상남"}
+_COUNTRY_WORDS = {"한국", "대한민국", "korea", "south"}
+
+
+def _location_tokens(location: str | None) -> list[str]:
+    """'서울 마포구 연남동' → ['서울', '마포', '연남']. 전국처럼 모호하면 빈 목록."""
+    if is_vague_location(location):
+        return []
+    tokens = []
+    for word in re.findall(r'[가-힣a-zA-Z0-9]+', location.lower()):
+        if word.isdigit() or word in _COUNTRY_WORDS:
+            continue
+        short = re.sub(r'(특별자치도|특별자치시|특별시|광역시|[시도군구읍면동리역])$', '', word)
+        tokens.append(short if len(short) >= 2 else word)
+    return tokens
+
+
+def _location_hits(item: dict, tokens: list[str]) -> int:
+    """지역 단어 중 지점 이름·주소(도로명·지번)에 들어 있는 개수."""
+    text = "".join(_plain(item.get(k)) for k in ("title", "address", "roadAddress"))
+    text = re.sub(r'\s', '', text).lower()
+    return sum(1 for t in tokens if t in text or _PROVINCES.get(t, t) in text)
+
+
+MAX_CANDIDATES = 5
+_CANDIDATE_KEYS = ("name", "full_address", "lat", "lng", "place_id", "category")
+
+
+def _match_info(reason: str | None = None, candidates: list | None = None) -> dict:
+    """매칭을 얼마나 믿을 수 있는지. 앱은 low 면 사용자에게 확인을 받는다.
+
+    reason: branches(같은 이름 여러 곳) · similar_name(이름이 조금 다름) · other_area(릴스와 다른 지역)
+            · area_only(가게는 못 찾고 동네 좌표만) · not_found
+    """
+    confidence = "high" if reason is None else (
+        "none" if reason in ("area_only", "not_found") else "low")
+    return {"confidence": confidence, "reason": reason, "candidates": candidates or []}
+
+
 def naver_local_search_best(name: str, location: str = None,
                             user_lat: float = None, user_lng: float = None) -> dict | None:
-    """이름 퍼지매칭 + GPS 최근접 지점 + 주소 폴백"""
+    """이름이 맞는 지점 가운데 가장 그럴듯한 곳. 확실한 정도와 다른 후보는 match 에 담는다.
 
-    # GPS 기반 최근접 지점 (위치가 전국/모호한 가맹점)
-    if is_vague_location(location) and name and user_lat is not None and user_lng is not None:
-        def _dist(item):
-            try:
-                return haversine_km(user_lat, user_lng,
-                                    int(item["mapy"]) / 1e7,
-                                    int(item["mapx"]) / 1e7)
-            except Exception:
-                return 9999.0
+    릴스에 나온 지역이 먼저, 그다음이 사용자와의 거리다.
+    """
+    if not name:
+        return None
+    has_gps = user_lat is not None and user_lng is not None
+    vague = is_vague_location(location)
 
+    queries = [name]
+    if not vague:
+        queries.insert(0, f"{name} {location}")
+    elif has_gps:
         city = get_city_from_gps(user_lat, user_lng)
-        items: list = []
-
-        # 1) 도시명 포함 검색 → 해당 도시 지점 우선 노출
         if city:
-            city_items = _naver_search_items(f"{name} {city}", display=10)
-            name_ns = re.sub(r'\s', '', re.sub(r'[^가-힣a-zA-Z0-9\s]', '', name)).lower()
-            items = [it for it in city_items
-                     if name_ns in re.sub(r'\s', '', re.sub(r'<[^>]+>', '', it.get('title', ''))).lower()]
-            print(f"City-specific search '{name} {city}': {len(items)} matching items")
+            queries.insert(0, f"{name} {city}")
 
-        # 2) 도시 검색 실패 시 전국 25개 → GPS 최근접
-        if not items:
-            items = _naver_search_items(name, display=25)
-            print(f"Nationwide search '{name}': {len(items)} items")
-
-        if items:
-            nearest = min(items, key=_dist)
-            d = _dist(nearest)
-            nearest_name = re.sub(r'<[^>]+>', '', nearest.get('title', ''))
-            print(f"GPS nearest ({city or 'nationwide'}): {nearest_name} ({d:.1f}km)")
-            return _item_to_dict(nearest)
+    found, exact, query = [], False, name
+    for query in queries:
+        found, exact = _same_name_items(_naver_search_items(query, display=10), name)
+        if found:
+            break
+    if not found:
         return None
 
-    name_clean = re.sub(r'[^가-힣a-zA-Z0-9\s]', '', name or '').strip().lower()
+    tokens = _location_tokens(location)
 
-    # 1단계: 이름 기반 쿼리 (완전일치 → 퍼지매칭)
-    name_queries = []
-    if name and location:
-        name_queries = [f"{name} {location}", name]
-    elif name:
-        name_queries = [name]
+    def order(item):
+        distance = 0.0  # 내 위치를 모르면 네이버가 준 순서를 지킨다
+        if has_gps:
+            try:
+                distance = haversine_km(user_lat, user_lng,
+                                        int(item["mapy"]) / 1e7, int(item["mapx"]) / 1e7)
+            except (KeyError, TypeError, ValueError):
+                distance = 9999.0
+        return -_location_hits(item, tokens), distance
 
-    for query in name_queries:
-        items = _naver_search_items(query, display=10)
-        if not items:
-            continue
+    ranked = sorted(found, key=order)
+    in_area = [bool(tokens) and _location_hits(it, tokens) == len(tokens) for it in ranked]
 
-        exact_matches = []
-        best_item = None
-        best_score = 0.0
+    reason = None
+    if not exact:
+        reason = "similar_name"
+    elif len(ranked) == 1:
+        # 지역을 넣은 검색에는 없고 이름만으로 나왔는데, 그 지역도 아니다
+        if tokens and query == name and _location_hits(ranked[0], tokens) == 0:
+            reason = "other_area"
+    elif sum(in_area) != 1 and not (location and vague and has_gps):
+        # "전국 매장"이라고 적힌 릴스는 가까운 지점이면 된다. 그 밖에는 어느 지점인지 모른다.
+        reason = "branches"
 
-        for item in items:
-            item_name = re.sub(r'<[^>]+>', '', item.get("title", "")).strip().lower()
-            item_name_clean = re.sub(r'[^가-힣a-zA-Z0-9\s]', '', item_name)
-            # 공백 제거 버전으로 비교 (불도장 중화요리전문점 vs 불도장중화요리전문점 동일 처리)
-            nc_ns = name_clean.replace(' ', '')
-            ic_ns = item_name_clean.replace(' ', '')
-
-            # 결과가 검색어의 부분문자열 → 키워드 오매칭 차단
-            if (ic_ns and nc_ns and ic_ns != nc_ns and ic_ns in nc_ns):
-                print(f"Skipping keyword-only match: {item_name}")
-                continue
-
-            # 완전 포함 일치 (공백 무시): 모두 수집
-            if nc_ns and nc_ns in ic_ns:
-                exact_matches.append(item)
-                continue
-
-            # 퍼지 유사도 (공백 제거 버전 비교)
-            if nc_ns and ic_ns:
-                score = _name_similarity(nc_ns, ic_ns)
-                if score > best_score:
-                    best_score = score
-                    best_item = item
-
-        # 정확 일치가 있으면 GPS/주소로 최적 지점 선택 (동일 이름 여러 지점 → 가장 가까운 것)
-        if exact_matches:
-            return _pick_best_match(exact_matches, location, user_lat, user_lng)
-
-        # 유사도 0.85 이상만 채택
-        if best_item and best_score >= 0.85:
-            item_name = re.sub(r'<[^>]+>', '', best_item.get("title", ""))
-            print(f"Naver fuzzy match ({best_score:.2f}): {item_name}")
-            return _item_to_dict(best_item)
-
-    return None
-
-
-def _pick_best_match(items: list, location: str = None,
-                     user_lat: float = None, user_lng: float = None) -> dict:
-    """동명 여러 지점 중 GPS·주소 기준 최적 선택"""
-    if len(items) == 1:
-        return _item_to_dict(items[0])
-
-    # GPS 가장 가까운 지점
-    if user_lat is not None and user_lng is not None:
-        nearest = min(items, key=lambda it: haversine_km(
-            user_lat, user_lng, int(it["mapy"]) / 1e7, int(it["mapx"]) / 1e7))
-        d = haversine_km(user_lat, user_lng, int(nearest["mapy"]) / 1e7, int(nearest["mapx"]) / 1e7)
-        addr = re.sub(r'<[^>]+>', '', nearest.get("roadAddress") or nearest.get("address", ""))
-        print(f"Multi-match ({len(items)}) → GPS nearest: {addr} ({d:.1f}km)")
-        return _item_to_dict(nearest)
-
-    # 캡션 위치 텍스트로 주소 유사도 비교
-    if location and not is_vague_location(location):
-        loc_clean = re.sub(r'[^가-힣a-zA-Z0-9\s]', '', location).lower()
-        best = max(items, key=lambda it: _name_similarity(
-            loc_clean,
-            re.sub(r'[^가-힣a-zA-Z0-9\s]', '',
-                   re.sub(r'<[^>]+>', '', it.get("roadAddress") or it.get("address", ""))).lower()
-        ))
-        addr = re.sub(r'<[^>]+>', '', best.get("roadAddress") or best.get("address", ""))
-        print(f"Multi-match ({len(items)}) → address match: {addr}")
-        return _item_to_dict(best)
-
-    # 기본: Naver 관련도 1순위
-    print(f"Multi-match ({len(items)}) → using first result")
-    return _item_to_dict(items[0])
+    spots = [_item_to_dict(it) for it in ranked[:MAX_CANDIDATES]]
+    best = dict(spots[0])
+    best["match"] = _match_info(reason, [
+        {**{k: spot[k] for k in _CANDIDATE_KEYS}, "location_match": hit}
+        for spot, hit in zip(spots, in_area)
+    ])
+    print(f"Naver match: {best['name']} ({len(ranked)} found, {reason or 'sure'})")
+    return best
 
 
 def _item_to_dict(item: dict) -> dict:
@@ -700,7 +722,6 @@ def _item_to_dict(item: dict) -> dict:
     naver_cat_raw = item.get("category", "")
     place_id = extract_place_id(link)
     category = map_naver_category(naver_cat_raw)
-    print(f"Naver hit: {matched_name}, placeId={place_id}, cat={naver_cat_raw}")
     return {
         "lat": lat, "lng": lng,
         "full_address": address,
@@ -958,11 +979,18 @@ def get_coordinates(address: str, name: str = None,
             details = get_place_details_by_id(pid)
             if details:
                 print(f"Coordinates via web scrape: {details['name']}")
+                tokens = _location_tokens(address if address != "null" else None)
+                spot = {"title": details.get("name"), "address": details.get("full_address")}
+                elsewhere = bool(tokens) and _location_hits(spot, tokens) == 0
+                details["match"] = _match_info("other_area" if elsewhere else None)
                 return details
 
     # 3) 주소 지오코딩 (이름 못 찾았을 때 위치만 반환)
     if address and address != "null":
-        return nominatim_search(address)
+        area = nominatim_search(address)
+        if area:
+            area["match"] = _match_info("area_only")
+        return area
     return None
 
 
@@ -1568,34 +1596,41 @@ def _extract_reel_restaurants(request: AnalysisRequest, progress=_no_progress) -
     return {"success": True, "thumbnail_url": thumbnail_url, "restaurants_raw": restaurants_raw}
 
 
-def _match_place(restaurant: dict, user_lat: float | None, user_lng: float | None) -> dict | None:
-    """이름·위치로 실제 지점을 찾는다. 찾으면 restaurant 의 이름·카테고리를 지도 기준으로 고친다."""
-    coords = get_coordinates(
-        restaurant.get("location") or "",
-        name=restaurant.get("name"),
-        user_lat=user_lat,
-        user_lng=user_lng,
-    )
+def _fill_place_id(name: str, coords: dict):
+    """PlaceID가 없으면 이름+주소로 정확한 지점 검색"""
+    if not coords.get("place_id") and coords.get("lat") and coords.get("lng"):
+        pid = get_naver_place_id_by_search(
+            name, coords["lat"], coords["lng"], address=coords.get("full_address"))
+        if pid:
+            coords["place_id"] = pid
+
+
+def _match_place(restaurant: dict, user_lat: float | None, user_lng: float | None,
+                 coords: dict | None = None) -> tuple[dict | None, dict]:
+    """이름·위치로 실제 지점을 찾아 (좌표, 매칭 정보)를 준다. 이미 찾아 뒀으면 coords 로 넘긴다.
+    찾으면 restaurant 의 이름·카테고리를 지도 기준으로 고친다."""
+    query = {"name": restaurant.get("name"), "location": restaurant.get("location")}
+    if coords is None:
+        coords = get_coordinates(
+            restaurant.get("location") or "",
+            name=restaurant.get("name"),
+            user_lat=user_lat,
+            user_lng=user_lng,
+        )
     if not coords:
-        return coords
+        return None, {**_match_info("not_found"), "query": query}
+    match = {**(coords.pop("match", None) or _match_info()), "query": query}
     if coords.get("name"):
         restaurant["name"] = coords["name"]
     if coords.get("category"):
         restaurant["category"] = coords["category"]
-
-    # PlaceID가 없으면 이름+주소로 정확한 지점 검색
-    if not coords.get("place_id") and coords.get("lat") and coords.get("lng"):
-        pid = get_naver_place_id_by_search(
-            restaurant.get("name", ""),
-            coords["lat"], coords["lng"],
-            address=coords.get("full_address"),
-        )
-        if pid:
-            coords["place_id"] = pid
-    return coords
+    _fill_place_id(restaurant.get("name") or "", coords)
+    if match["candidates"]:  # 첫 후보가 바로 이 가게다
+        match["candidates"][0]["place_id"] = coords.get("place_id")
+    return coords, match
 
 
-def _with_details(restaurant: dict, coords: dict | None) -> dict:
+def _with_details(restaurant: dict, coords: dict | None, match: dict) -> dict:
     """별점과 대표메뉴를 채워 응답 항목 하나를 만든다."""
     if coords and coords.get("place_id"):
         coords.update(get_naver_place_rating(coords["place_id"]))
@@ -1603,8 +1638,8 @@ def _with_details(restaurant: dict, coords: dict | None) -> dict:
         naver_menu = get_naver_place_menu(coords["place_id"])
         if naver_menu:
             restaurant["menu"] = naver_menu
-    print(f"  {restaurant.get('name')} → coords={'Y' if coords else 'N'}, cat={restaurant.get('category')}, menu={len(restaurant.get('menu', []))}")
-    return {"data": restaurant, "coordinates": coords}
+    print(f"  {restaurant.get('name')} → match={match['confidence']}, cat={restaurant.get('category')}, menu={len(restaurant.get('menu', []))}")
+    return {"data": restaurant, "coordinates": coords, "match": match}
 
 
 def _analyze_reel_inner(request: AnalysisRequest, progress=_no_progress) -> dict:
@@ -1627,7 +1662,7 @@ def _analyze_reel_inner(request: AnalysisRequest, progress=_no_progress) -> dict
 
     # 2) 상세: 별점·대표메뉴
     progress("details")
-    restaurants = [_with_details(r, coords) for r, coords in matched]
+    restaurants = [_with_details(r, coords, match) for r, (coords, match) in matched]
 
     return {
         "success": True,
@@ -1650,12 +1685,43 @@ def lookup_place(request: PlaceLookupRequest):
     name = request.name.strip()
     if not name:
         return error_body("place_not_found")
-    restaurant = {"name": name, "location": (request.location or "").strip() or None,
-                  "menu": [], "category": None}
-    coords = _match_place(restaurant, request.user_lat, request.user_lng)
-    if not coords:
+    location = (request.location or "").strip() or None
+    lat, lng = request.user_lat, request.user_lng
+    coords = None
+    words = name.split()
+    if not location and len(words) > 1:
+        # "가나돈카츠 연남"처럼 동네를 붙여 적었을 수 있다. 통째로 안 나오면 끝 단어를 지역으로 본다.
+        for guess in ((name, None), (" ".join(words[:-1]), words[-1])):
+            coords = naver_local_search_best(*guess, lat, lng)
+            if coords:
+                name, location = guess
+                break
+    restaurant = {"name": name, "location": location, "menu": [], "category": None}
+    coords, match = _match_place(restaurant, lat, lng, coords)
+    if match["confidence"] == "none":
         return error_body("place_not_found")
-    return {"success": True, "restaurants": [_with_details(restaurant, coords)]}
+    return {"success": True, "restaurants": [_with_details(restaurant, coords, match)]}
+
+
+# ── 후보에서 고른 지점의 상세 ────────────────────────────────────────────────────
+class PlaceDetailsRequest(BaseModel):
+    """match.candidates 항목을 그대로 보낸다."""
+    name: str = Field(min_length=1, max_length=80)
+    full_address: str | None = Field(default=None, max_length=200)
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lng: float | None = Field(default=None, ge=-180, le=180)
+    place_id: str | None = Field(default=None, pattern=r"^[0-9]{5,15}$")
+    category: str | None = Field(default=None, max_length=40)
+
+
+@app.post("/places/details")
+def place_details(request: PlaceDetailsRequest):
+    coords = {**request.model_dump(), "rating": None, "review_count": None}
+    restaurant = {"name": request.name, "location": request.full_address,
+                  "menu": [], "category": request.category}
+    _fill_place_id(request.name, coords)
+    match = {**_match_info(), "query": {"name": request.name, "location": None}}
+    return {"success": True, "restaurants": [_with_details(restaurant, coords, match)]}
 
 
 # ── 비동기 분석 작업 ──────────────────────────────────────────────────────────
