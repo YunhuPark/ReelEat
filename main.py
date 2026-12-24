@@ -1,7 +1,7 @@
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from dotenv import load_dotenv
 import uvicorn
 import os
@@ -49,6 +49,7 @@ ERROR_CODES: dict[str, tuple[str, bool, int | None]] = {
     "server_busy": ("지금 분석 요청이 몰렸어요. 잠시 후 다시 시도해주세요.", True, 15),
     "source_unavailable": ("지금은 이 릴스를 불러올 수 없어요. 잠시 후 다시 시도해주세요.", True, None),
     "not_found": ("릴스에서 가게 정보를 찾지 못했어요.", False, None),
+    "place_not_found": ("그 이름의 가게를 찾지 못했어요. 동네 이름을 같이 적어보세요.", False, None),
     "reviews_not_found": ("참고할 방문 후기를 찾지 못했어요.", False, None),
     "ai_unavailable": ("AI 분석 서버가 잠시 바빠요. 잠시 후 다시 시도해주세요.", True, 30),
     "service_unavailable": ("서비스 점검 중이에요. 잠시 후 다시 이용해주세요.", False, None),
@@ -104,7 +105,7 @@ def _env_int(name: str, default: int) -> int:
 
 
 # 비용이 발생하는 엔드포인트 (인증·레이트리밋 대상)
-PROTECTED_PATHS = {"/analyze", "/analyze/jobs", "/review_summary"}
+PROTECTED_PATHS = {"/analyze", "/analyze/jobs", "/places/lookup", "/review_summary"}
 # 작업 조회는 토큰만 확인하고 레이트리밋은 걸지 않는다(1초 간격 폴링이 한도를 넘기므로).
 TOKEN_ONLY_PREFIXES = ("/debug", "/analyze/jobs/")
 RATE_LIMIT_PER_MINUTE = _env_int("RATE_LIMIT_PER_MINUTE", 20)          # IP당 분당 호출 수
@@ -1567,6 +1568,45 @@ def _extract_reel_restaurants(request: AnalysisRequest, progress=_no_progress) -
     return {"success": True, "thumbnail_url": thumbnail_url, "restaurants_raw": restaurants_raw}
 
 
+def _match_place(restaurant: dict, user_lat: float | None, user_lng: float | None) -> dict | None:
+    """이름·위치로 실제 지점을 찾는다. 찾으면 restaurant 의 이름·카테고리를 지도 기준으로 고친다."""
+    coords = get_coordinates(
+        restaurant.get("location") or "",
+        name=restaurant.get("name"),
+        user_lat=user_lat,
+        user_lng=user_lng,
+    )
+    if not coords:
+        return coords
+    if coords.get("name"):
+        restaurant["name"] = coords["name"]
+    if coords.get("category"):
+        restaurant["category"] = coords["category"]
+
+    # PlaceID가 없으면 이름+주소로 정확한 지점 검색
+    if not coords.get("place_id") and coords.get("lat") and coords.get("lng"):
+        pid = get_naver_place_id_by_search(
+            restaurant.get("name", ""),
+            coords["lat"], coords["lng"],
+            address=coords.get("full_address"),
+        )
+        if pid:
+            coords["place_id"] = pid
+    return coords
+
+
+def _with_details(restaurant: dict, coords: dict | None) -> dict:
+    """별점과 대표메뉴를 채워 응답 항목 하나를 만든다."""
+    if coords and coords.get("place_id"):
+        coords.update(get_naver_place_rating(coords["place_id"]))
+        # 네이버 대표메뉴 항상 우선 사용 (캡션 메뉴 덮어씀)
+        naver_menu = get_naver_place_menu(coords["place_id"])
+        if naver_menu:
+            restaurant["menu"] = naver_menu
+    print(f"  {restaurant.get('name')} → coords={'Y' if coords else 'N'}, cat={restaurant.get('category')}, menu={len(restaurant.get('menu', []))}")
+    return {"data": restaurant, "coordinates": coords}
+
+
 def _analyze_reel_inner(request: AnalysisRequest, progress=_no_progress) -> dict:
     # Only caption/frame extraction is shared. Branch selection is request-specific.
     extracted = _get_cache(request.url)
@@ -1582,47 +1622,12 @@ def _analyze_reel_inner(request: AnalysisRequest, progress=_no_progress) -> dict
 
     # 1) 지점 매칭: 좌표·place_id
     progress("match", found=len(extracted["restaurants_raw"]))
-    matched = []
-    for restaurant in extracted["restaurants_raw"]:
-        coords = get_coordinates(
-            restaurant.get("location") or "",
-            name=restaurant.get("name"),
-            user_lat=request.user_lat,
-            user_lng=request.user_lng,
-        )
-
-        if coords:
-            if coords.get("name"):
-                restaurant["name"] = coords["name"]
-            if coords.get("category"):
-                restaurant["category"] = coords["category"]
-
-            # PlaceID가 없으면 이름+주소로 정확한 지점 검색
-            if not coords.get("place_id") and coords.get("lat") and coords.get("lng"):
-                pid = get_naver_place_id_by_search(
-                    restaurant.get("name", ""),
-                    coords["lat"], coords["lng"],
-                    address=coords.get("full_address"),
-                )
-                if pid:
-                    coords["place_id"] = pid
-        matched.append((restaurant, coords))
+    matched = [(r, _match_place(r, request.user_lat, request.user_lng))
+               for r in extracted["restaurants_raw"]]
 
     # 2) 상세: 별점·대표메뉴
     progress("details")
-    restaurants = []
-    for restaurant, coords in matched:
-        if coords:
-            if coords.get("place_id"):
-                rating_data = get_naver_place_rating(coords["place_id"])
-                coords.update(rating_data)
-                # 네이버 대표메뉴 항상 우선 사용 (캡션 메뉴 덮어씀)
-                naver_menu = get_naver_place_menu(coords["place_id"])
-                if naver_menu:
-                    restaurant["menu"] = naver_menu
-
-        print(f"  {restaurant.get('name')} → coords={'Y' if coords else 'N'}, cat={restaurant.get('category')}, menu={len(restaurant.get('menu', []))}")
-        restaurants.append({"data": restaurant, "coordinates": coords})
+    restaurants = [_with_details(r, coords) for r, coords in matched]
 
     return {
         "success": True,
@@ -1630,6 +1635,27 @@ def _analyze_reel_inner(request: AnalysisRequest, progress=_no_progress) -> dict
         "thumbnail_url": thumbnail_url,
         "restaurants": restaurants,
     }
+
+
+# ── 이름으로 가게 찾기 (릴스에서 못 찾았을 때 직접 입력) ──────────────────────────
+class PlaceLookupRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    location: str | None = Field(default=None, max_length=80)
+    user_lat: float | None = None
+    user_lng: float | None = None
+
+
+@app.post("/places/lookup")
+def lookup_place(request: PlaceLookupRequest):
+    name = request.name.strip()
+    if not name:
+        return error_body("place_not_found")
+    restaurant = {"name": name, "location": (request.location or "").strip() or None,
+                  "menu": [], "category": None}
+    coords = _match_place(restaurant, request.user_lat, request.user_lng)
+    if not coords:
+        return error_body("place_not_found")
+    return {"success": True, "restaurants": [_with_details(restaurant, coords)]}
 
 
 # ── 비동기 분석 작업 ──────────────────────────────────────────────────────────

@@ -50,7 +50,7 @@
 ```
 
 ### `POST /analyze/jobs` · `GET /analyze/jobs/{job_id}` (비동기 분석)
-`/analyze` 는 끝날 때까지(10~30초) 응답이 없습니다. 진행 상황을 보여주려면 작업으로 돌립니다.
+`/analyze` 는 끝날 때까지 응답이 없습니다. 진행 상황을 보여주려면 작업으로 돌립니다.
 
 1. `POST /analyze/jobs` — 본문은 `/analyze` 와 같고, 바로 **202** 와 `job_id` 를 돌려줍니다.
 2. `GET /analyze/jobs/{job_id}` — `poll_after_ms` 간격(기본 1000ms)으로 조회합니다. `poll_after_ms` 가 `null` 이면 끝난 것입니다.
@@ -90,6 +90,16 @@
 { "place_id": "12345678", "name": "태연반점" }
 ```
 
+### `POST /places/lookup`
+릴스에서 가게를 못 찾았을 때 사용자가 적은 이름으로 네이버 지도에서 찾습니다. AI 는 쓰지 않습니다.
+
+**Request**
+```json
+{ "name": "태연반점 포천", "location": null, "user_lat": 37.123, "user_lng": 127.456 }
+```
+
+응답의 `restaurants` 항목은 분석 결과와 같은 모양이고, 없으면 `place_not_found` 입니다.
+
 ### `GET /health`
 서버 상태 확인. 쿠키 만료일 같은 상세 정보는 반환하지 않고 `ok` / `degraded` 만 노출합니다.
 
@@ -109,6 +119,7 @@
 | `server_busy` | 200 | 예 | 15 | 동시 분석 슬롯이 모두 사용 중 |
 | `source_unavailable` | 200 | 예 | – | 릴스를 불러오지 못함 (대개 Instagram 쿠키 만료) |
 | `not_found` | 200 | 아니오 | – | 캡션·영상 장면 모두에서 가게를 못 찾음 |
+| `place_not_found` | 200 | 아니오 | – | 직접 적은 이름으로도 가게를 못 찾음 |
 | `reviews_not_found` | 200 | 아니오 | – | 리뷰 요약에 쓸 후기가 없음 |
 | `ai_unavailable` | 200 | 예 | 30–60 | Gemini 과부하·연결 실패 |
 | `service_unavailable` | 200 | 아니오 | – | Gemini 키 누락·거부 등 서버 설정 문제 |
@@ -118,7 +129,7 @@
 `success: false` 응답이 HTTP 200으로 오는 것은 기존 앱과의 호환을 위해서입니다. 문구는 `main.py` 의 `ERROR_CODES` 한 곳에서 관리합니다.
 
 ### 인증·레이트리밋
-`/analyze`, `POST /analyze/jobs`, `/review_summary` 는 IP당 분당 20회, 서버 전체 분당 120회로 제한됩니다(429 + `Retry-After`).
+`/analyze`, `POST /analyze/jobs`, `/places/lookup`, `/review_summary` 는 IP당 분당 20회, 서버 전체 분당 120회로 제한됩니다(429 + `Retry-After`).
 `API_TOKEN` 을 설정하면 이 엔드포인트들과 `GET /analyze/jobs/{job_id}`, `/debug_*` 는 `X-API-Token` 헤더가 필요합니다.
 디버그 라우트(`/debug_search`, `/debug_menu/{place_id}`)는 `ENABLE_DEBUG_ROUTES=1` 일 때만 등록됩니다.
 
@@ -158,3 +169,27 @@ pip install -r requirements.txt
 # .env 파일에 환경변수 설정 후
 uvicorn main:app --reload
 ```
+
+## 앱 (`app/`)
+
+인스타그램에서 공유 → ReelEat 을 고르면 분석하고, 찾은 가게를 골라 기기에 저장하는 Flutter 앱입니다.
+
+```bash
+cd app
+flutter pub get
+flutter run --dart-define=API_BASE_URL=https://내-서버-주소
+flutter run -d chrome --dart-define=DEMO=true   # 서버 없이 예시 데이터로 화면만 보기
+flutter test
+```
+
+| `--dart-define` | 설명 |
+|----|------|
+| `API_BASE_URL` | 백엔드 주소. 기본값 `http://10.0.2.2:8000` (안드로이드 에뮬레이터에서 본 내 PC) |
+| `API_TOKEN` | 서버에 `API_TOKEN` 을 설정했을 때만 |
+| `DEMO` | `true` 면 서버를 부르지 않고 지어낸 가게로 동작 |
+
+- http 주소는 디버그 빌드에서만 붙습니다. 릴리스 빌드는 https 가 필요합니다.
+- 서버에 CORS 설정이 없어 웹에서는 `DEMO` 로만 볼 수 있습니다.
+- Windows 에서는 `C:\dev\ReelEat` 처럼 짧은 경로에 두세요. 경로가 길면 260자 제한에 걸려 빌드가 실패합니다.
+- 안드로이드 디버그 APK 는 CI 의 `app` 작업이 만들어 실행 결과에 첨부합니다.
+
