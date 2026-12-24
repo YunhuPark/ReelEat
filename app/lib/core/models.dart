@@ -1,0 +1,263 @@
+double? _double(Object? v) => v is num ? v.toDouble() : (v is String ? double.tryParse(v) : null);
+int? _int(Object? v) => v is num ? v.toInt() : (v is String ? int.tryParse(v) : null);
+String? _text(Object? v) {
+  if (v is! String) return null;
+  final t = v.trim();
+  return t.isEmpty ? null : t;
+}
+
+/// 저장한(또는 저장할) 가게 하나.
+class Place {
+  const Place({
+    required this.name,
+    this.category,
+    this.address,
+    this.lat,
+    this.lng,
+    this.placeId,
+    this.rating,
+    this.reviewCount,
+    this.menu = const [],
+    this.reelUrl,
+    this.thumbnailUrl,
+    this.savedAt,
+    this.visited = false,
+    this.listName,
+  });
+
+  final String name;
+  final String? category;
+  final String? address;
+  final double? lat;
+  final double? lng;
+  final String? placeId;
+  final double? rating;
+  final int? reviewCount;
+  final List<String> menu;
+  final String? reelUrl;
+  final String? thumbnailUrl;
+  final DateTime? savedAt;
+  final bool visited;
+
+  /// 내가 만든 리스트 이름. null 이면 기본(가고싶어요)에만 있다.
+  final String? listName;
+
+  /// 같은 가게인지 가르는 값. 네이버 장소 번호가 없으면 이름과 주소로 본다.
+  String get id => placeId != null ? 'n:$placeId' : 't:$name|${address ?? ''}';
+
+  bool get located => lat != null && lng != null;
+
+  /// 분석·검색 응답의 restaurants[] 항목 하나.
+  /// 이름이 없으면 저장할 수 없으므로 null.
+  static Place? fromApi(Object? item, {String? reelUrl, String? thumbnailUrl}) {
+    if (item is! Map) return null;
+    final data = item['data'] is Map ? item['data'] as Map : const {};
+    final at = item['coordinates'] is Map ? item['coordinates'] as Map : const {};
+    final name = _text(data['name']) ?? _text(at['name']);
+    if (name == null) return null;
+    final lat = _double(at['lat']), lng = _double(at['lng']);
+    final located = lat != null && lng != null && (lat != 0 || lng != 0);
+    return Place(
+      name: name,
+      category: _text(data['category']) ?? _text(at['category']),
+      address: _text(at['full_address']) ?? _text(data['location']),
+      lat: located ? lat : null,
+      lng: located ? lng : null,
+      placeId: _text(at['place_id']?.toString()),
+      rating: _double(at['rating']),
+      reviewCount: _int(at['review_count']),
+      menu: [
+        if (data['menu'] is List)
+          for (final m in data['menu'] as List)
+            if (_text(m) != null) _text(m)!,
+      ],
+      reelUrl: reelUrl,
+      thumbnailUrl: thumbnailUrl,
+    );
+  }
+
+  static Place? fromJson(Object? json) {
+    if (json is! Map || _text(json['name']) == null) return null;
+    return Place(
+      name: _text(json['name'])!,
+      category: _text(json['category']),
+      address: _text(json['address']),
+      lat: _double(json['lat']),
+      lng: _double(json['lng']),
+      placeId: _text(json['placeId']),
+      rating: _double(json['rating']),
+      reviewCount: _int(json['reviewCount']),
+      menu: [
+        if (json['menu'] is List)
+          for (final m in json['menu'] as List)
+            if (m is String) m,
+      ],
+      reelUrl: _text(json['reelUrl']),
+      thumbnailUrl: _text(json['thumbnailUrl']),
+      savedAt: DateTime.tryParse(_text(json['savedAt']) ?? ''),
+      visited: json['visited'] == true,
+      listName: _text(json['listName']),
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+        'name': name,
+        'category': category,
+        'address': address,
+        'lat': lat,
+        'lng': lng,
+        'placeId': placeId,
+        'rating': rating,
+        'reviewCount': reviewCount,
+        'menu': menu,
+        'reelUrl': reelUrl,
+        'thumbnailUrl': thumbnailUrl,
+        'savedAt': savedAt?.toIso8601String(),
+        'visited': visited,
+        'listName': listName,
+      };
+
+  Place copyWith({DateTime? savedAt, bool? visited, String? Function()? listName}) => Place(
+        name: name,
+        category: category,
+        address: address,
+        lat: lat,
+        lng: lng,
+        placeId: placeId,
+        rating: rating,
+        reviewCount: reviewCount,
+        menu: menu,
+        reelUrl: reelUrl,
+        thumbnailUrl: thumbnailUrl,
+        savedAt: savedAt ?? this.savedAt,
+        visited: visited ?? this.visited,
+        listName: listName == null ? this.listName : listName(),
+      );
+}
+
+/// 아직 가게로 저장하지 않은 릴스. 분석 중에 닫았거나, 링크만 남겨 둔 것.
+class PendingReel {
+  const PendingReel({required this.url, required this.addedAt, this.jobId});
+
+  final String url;
+  final DateTime addedAt;
+
+  /// 서버에서 돌고 있던 작업. 다시 열면 이어서 본다.
+  final String? jobId;
+
+  static PendingReel? fromJson(Object? json) {
+    if (json is! Map || _text(json['url']) == null) return null;
+    return PendingReel(
+      url: _text(json['url'])!,
+      jobId: _text(json['jobId']),
+      addedAt: DateTime.tryParse(_text(json['addedAt']) ?? '') ?? DateTime.now(),
+    );
+  }
+
+  Map<String, Object?> toJson() =>
+      {'url': url, 'jobId': jobId, 'addedAt': addedAt.toIso8601String()};
+}
+
+enum StageState { pending, active, done, skipped, failed }
+
+class JobStage {
+  const JobStage(this.key, this.label, this.state);
+  final String key;
+  final String label;
+  final StageState state;
+}
+
+/// GET /analyze/jobs/{id} 응답.
+class AnalyzeJob {
+  const AnalyzeJob({
+    required this.id,
+    required this.status,
+    this.stages = const [],
+    this.found,
+    this.places = const [],
+    this.error,
+    this.pollAfter = const Duration(seconds: 1),
+  });
+
+  final String id;
+  final String status;
+  final List<JobStage> stages;
+  final int? found;
+  final List<Place> places;
+  final ApiError? error;
+  final Duration pollAfter;
+
+  bool get done => status == 'done';
+  bool get failed => status == 'failed';
+
+  factory AnalyzeJob.fromJson(Map<String, Object?> json, {required String reelUrl}) {
+    final result = json['result'] is Map ? json['result'] as Map : const {};
+    final thumb = _text(result['thumbnail_url']);
+    return AnalyzeJob(
+      id: '${json['job_id']}',
+      status: '${json['status']}',
+      found: _int(json['found']),
+      stages: [
+        if (json['stages'] is List)
+          for (final s in json['stages'] as List)
+            if (s is Map)
+              JobStage(
+                '${s['key']}',
+                '${s['label']}',
+                StageState.values.asNameMap()['${s['state']}'] ?? StageState.pending,
+              ),
+      ],
+      places: placesFrom(result['restaurants'], reelUrl: reelUrl, thumbnailUrl: thumb),
+      error: json['error'] is Map
+          ? ApiError.fromJson(Map<String, Object?>.from(json['error'] as Map))
+          : null,
+      pollAfter: Duration(milliseconds: (_int(json['poll_after_ms']) ?? 1000).clamp(300, 10000)),
+    );
+  }
+}
+
+/// 같은 가게가 두 번 나오면 처음 것만 남긴다.
+List<Place> placesFrom(Object? list, {String? reelUrl, String? thumbnailUrl}) {
+  final byId = <String, Place>{};
+  if (list is List) {
+    for (final item in list) {
+      final p = Place.fromApi(item, reelUrl: reelUrl, thumbnailUrl: thumbnailUrl);
+      if (p != null) byId.putIfAbsent(p.id, () => p);
+    }
+  }
+  return byId.values.toList();
+}
+
+/// 서버의 표준 실패 응답. 앱은 [code] 로 갈라지고 [message] 는 그대로 보여 준다.
+class ApiError implements Exception {
+  const ApiError(this.code, this.message, {this.retryable = false, this.retryAfter});
+
+  static const network = ApiError(
+    'network',
+    '인터넷 연결을 확인해주세요.',
+    retryable: true,
+  );
+  static const unexpected = ApiError(
+    'internal_error',
+    '알 수 없는 오류가 났어요. 잠시 후 다시 시도해주세요.',
+    retryable: true,
+  );
+
+  final String code;
+  final String message;
+  final bool retryable;
+  final Duration? retryAfter;
+
+  factory ApiError.fromJson(Map<String, Object?> json) {
+    final wait = _int(json['retry_after']);
+    return ApiError(
+      _text(json['code']) ?? unexpected.code,
+      _text(json['message']) ?? unexpected.message,
+      retryable: json['retryable'] == true,
+      retryAfter: wait == null || wait <= 0 ? null : Duration(seconds: wait),
+    );
+  }
+
+  @override
+  String toString() => 'ApiError($code)';
+}
