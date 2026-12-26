@@ -2,8 +2,12 @@
   서버가 쓰는 키를 Google Secret Manager 에 넣는다. 입력한 값은 화면과 파일에 남지 않는다.
   사용: powershell -ExecutionPolicy Bypass -File deploy\set-secrets.ps1 -Project <프로젝트 ID>
   다시 실행하면 새 값을 넣은 것만 바뀐다. (Enter = 그대로 두기)
+  하나만 넣기: 뒤에 -Only naver-client-secret
 #>
-param([Parameter(Mandatory = $true)][ValidatePattern('^[a-z][a-z0-9-]{4,28}[a-z0-9]$')][string]$Project)
+param(
+    [Parameter(Mandatory = $true)][ValidatePattern('^[a-z][a-z0-9-]{4,28}[a-z0-9]$')][string]$Project,
+    [ValidateSet('naver-client-id', 'naver-client-secret', 'gemini-api-key', 'instagram-cookies-b64')][string]$Only
+)
 
 $utf8 = New-Object System.Text.UTF8Encoding $false
 [Console]::InputEncoding = $utf8   # BOM 이 키 앞에 붙지 않게 한다
@@ -36,6 +40,23 @@ function Read-Hidden([string]$Prompt) {
     finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
 }
 
+# 네이버에 실제로 한 번 검색해 본다. 'ok', 'wrong'(값이 틀림), 'scope'(앱에 검색 API 가 없음), 'unknown'(확인 못 함)
+function Test-NaverKey([string]$Id, [string]$Secret) {
+    if ($Id -notmatch '^[\x21-\x7e]+$' -or $Secret -notmatch '^[\x21-\x7e]+$') { return 'wrong' }
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    try {
+        $headers = @{ 'X-Naver-Client-Id' = $Id; 'X-Naver-Client-Secret' = $Secret }
+        [void](Invoke-RestMethod 'https://openapi.naver.com/v1/search/local.json?query=cafe&display=1' -Headers $headers -TimeoutSec 15)
+        return 'ok'
+    }
+    catch {
+        $response = $_.Exception.Response
+        if (-not $response -or [int]$response.StatusCode -notin 401, 403) { return 'unknown' }
+        if ([int]$response.StatusCode -eq 403 -or "$($_.ErrorDetails.Message)" -match 'Scope') { return 'scope' }
+        return 'wrong'
+    }
+}
+
 function Save-Secret([string]$Name, [byte[]]$Bytes) {
     if (-not (Invoke-GcloudText "secrets describe $Name").Ok) {
         if (-not (Invoke-GcloudText "secrets create $Name --replication-policy=automatic").Ok) {
@@ -64,11 +85,47 @@ $keys = [ordered]@{
     'naver-client-secret' = '[필수] 네이버 검색 API Client Secret'
     'gemini-api-key'      = '[선택] Gemini API 키 (없으면 서버 계정 권한으로 부름)'
 }
+$stored = (Invoke-GcloudText 'secrets list --format=value(name)').Text -split "`n" | ForEach-Object { $_.Trim() }
 foreach ($name in $keys.Keys) {
-    $value = Read-Hidden $keys[$name]
-    if ($value) { Save-Secret $name $utf8.GetBytes($value) } else { Write-Host '  건너뜀' }
+    if ($Only -and $Only -ne $name) { continue }
+    $needed = $keys[$name].StartsWith('[필수]') -and $stored -notcontains $name
+    do {
+        $Host.UI.RawUI.FlushInputBuffer()   # 앞의 값을 저장하는 동안 눌린 Enter 가 이 칸을 건너뛰게 하지 않는다
+        $value = Read-Hidden $keys[$name]
+        $again = $false
+        if (-not $value -and $needed) {
+            Write-Host '  비어 있습니다. 꼭 필요한 값이라 다시 묻습니다. (그만두려면 Ctrl+C)' -ForegroundColor Yellow
+            $again = $true
+        }
+        elseif ($value -and $name -eq 'naver-client-secret') {
+            Write-Host '  네이버에 맞는 값인지 확인하는 중입니다...'
+            $id = (Invoke-GcloudText 'secrets versions access latest --secret=naver-client-id').Text
+            if ($value -ceq $id) {
+                Write-Host '  Client ID 와 같은 값입니다. 그 아래에 있는 Client Secret 을 복사해 주세요.' -ForegroundColor Yellow
+                $again = $true
+            }
+            else {
+                switch (Test-NaverKey $id $value) {
+                    'ok' { Write-Host '  네이버가 맞는 키라고 확인했습니다.' -ForegroundColor Green }
+                    'scope' { Write-Host '  키는 맞지만 앱에 검색 API 가 없습니다. 네이버 개발자센터 > API 설정에서 "검색"을 추가해 주세요.' -ForegroundColor Yellow }
+                    'unknown' { Write-Host '  네이버에 연결하지 못해 확인 없이 저장합니다.' -ForegroundColor Yellow }
+                    default {
+                        Write-Host "  네이버가 거절했습니다. (붙여넣은 값: $($value.Length)자) 저장하지 않았으니 Client Secret 을 다시 복사해 주세요." -ForegroundColor Yellow
+                        $again = $true
+                    }
+                }
+            }
+        }
+    } while ($again)
+    if ($value) {
+        Write-Host '  저장하는 중입니다. 잠시 기다려 주세요...'
+        Save-Secret $name $utf8.GetBytes($value)
+    }
+    else { Write-Host '  건너뜀' }
 }
+if ($Only -and $Only -ne 'instagram-cookies-b64') { exit 0 }
 
+$Host.UI.RawUI.FlushInputBuffer()
 $path = (Read-Host '[선택] 인스타그램 cookies.txt 파일 경로 (공개 릴스는 없어도 열림)').Trim().Trim('"')
 if (-not $path) { Write-Host '  건너뜀' }
 elseif (-not (Test-Path -LiteralPath $path -PathType Leaf)) { Write-Host '  파일이 없습니다. 건너뜁니다.' -ForegroundColor Yellow }

@@ -37,8 +37,17 @@ elif os.environ.get("GEMINI_VERTEX_PROJECT"):
 GEMINI_MODELS = [m.strip() for m in os.environ.get(
     "GEMINI_MODELS", "gemini-3.5-flash-lite,gemini-3.5-flash").split(",") if m.strip()]
 
-NAVER_SEARCH_CLIENT_ID = os.environ.get("NAVER_CLIENT_ID", "")
-NAVER_SEARCH_CLIENT_SECRET = os.environ.get("NAVER_CLIENT_SECRET", "")
+def _header_safe_env(name: str) -> str:
+    """HTTP 헤더에 못 쓰는 값(한글, 공백 등)은 빈 값으로 본다. 그대로 두면 모든 가게 검색이 예외로 끝난다."""
+    value = os.environ.get(name, "").strip()
+    if not re.fullmatch(r"[\x21-\x7e]*", value):
+        print(f"{name} 에 쓸 수 없는 글자가 있어 무시합니다")
+        return ""
+    return value
+
+
+NAVER_SEARCH_CLIENT_ID = _header_safe_env("NAVER_CLIENT_ID")
+NAVER_SEARCH_CLIENT_SECRET = _header_safe_env("NAVER_CLIENT_SECRET")
 
 app = FastAPI()
 
@@ -660,10 +669,12 @@ def _match_info(reason: str | None = None, candidates: list | None = None) -> di
 
 
 def naver_local_search_best(name: str, location: str = None,
-                            user_lat: float = None, user_lng: float = None) -> dict | None:
+                            user_lat: float = None, user_lng: float = None,
+                            only_with_area: bool = False) -> dict | None:
     """이름이 맞는 지점 가운데 가장 그럴듯한 곳. 확실한 정도와 다른 후보는 match 에 담는다.
 
     릴스에 나온 지역이 먼저, 그다음이 사용자와의 거리다.
+    only_with_area: 지역을 넣은 검색에서 나온 것만 믿는다. (이름만으로 다시 찾지 않는다)
     """
     if not name:
         return None
@@ -673,6 +684,8 @@ def naver_local_search_best(name: str, location: str = None,
     queries = [name]
     if not vague:
         queries.insert(0, f"{name} {location}")
+        if only_with_area:
+            queries = queries[:1]
     elif has_gps:
         city = get_city_from_gps(user_lat, user_lng)
         if city:
@@ -1412,7 +1425,7 @@ def health_check():
     status = {
         "status": "ok" if cookie_ok else "degraded",
         "gemini": gemini_status,
-        "naver": "ok" if NAVER_SEARCH_CLIENT_ID else "missing_key",
+        "naver": "ok" if NAVER_SEARCH_CLIENT_ID and NAVER_SEARCH_CLIENT_SECRET else "missing_key",
         "instagram_cookies": "ok" if cookie_ok else "degraded",
         "cache_entries": len(_analyze_cache),
         "analyze_slots_available": _analyze_semaphore._value,
@@ -1699,9 +1712,12 @@ def lookup_place(request: PlaceLookupRequest):
     coords = None
     words = name.split()
     if not location and len(words) > 1:
-        # "가나돈카츠 연남"처럼 동네를 붙여 적었을 수 있다. 통째로 안 나오면 끝 단어를 지역으로 본다.
-        for guess in ((name, None), (" ".join(words[:-1]), words[-1])):
-            coords = naver_local_search_best(*guess, lat, lng)
+        # "가나돈카츠 연남", "연남 가나돈카츠"처럼 동네를 붙여 적었을 수 있다. 통째로 안 나오면 끝이나 앞 단어를 지역으로 본다.
+        # 어느 쪽이 동네인지 모르니 둘을 함께 넣은 검색부터 본다. 이름만으로 찾으면 "을지로 우래옥"이 아무 을지로 가게나 된다.
+        area_last = (" ".join(words[:-1]), words[-1])
+        area_first = (" ".join(words[1:]), words[0])
+        for guess, only_with_area in (((name, None), False), (area_last, True), (area_first, True), (area_last, False)):
+            coords = naver_local_search_best(*guess, lat, lng, only_with_area=only_with_area)
             if coords:
                 name, location = guess
                 break
