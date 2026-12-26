@@ -1,6 +1,6 @@
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 from dotenv import load_dotenv
 import uvicorn
@@ -542,7 +542,11 @@ def _naver_search_items(query: str, display: int = 5) -> list:
 
 
 def get_city_from_gps(lat: float, lng: float) -> str | None:
-    """GPS → 시/군/구 이름 (OSM Nominatim, 무료·무키)"""
+    """GPS → 시/군/구 이름 (OSM Nominatim, 무료·무키)
+
+    도시만 알면 되므로 약 2km 간격으로 뭉갠 위치를 보내고, 좌표는 로그에 남기지 않는다. (/privacy 에 적은 약속)
+    """
+    lat, lng = round(lat * 50) / 50, round(lng * 50) / 50
     try:
         res = requests.get(
             "https://nominatim.openstreetmap.org/reverse",
@@ -555,10 +559,10 @@ def get_city_from_gps(lat: float, lng: float) -> str | None:
             city = (addr.get("city") or addr.get("county") or
                     addr.get("town") or addr.get("village") or "")
             city = re.sub(r'(특별자치시|특별시|광역시|[시군구])$', '', city).strip()
-            print(f"City from GPS ({lat:.4f},{lng:.4f}): {city!r}")
+            print("City from GPS: found" if city else "City from GPS: none")
             return city or None
     except Exception as e:
-        print(f"Reverse geocoding error: {e}")
+        print(f"Reverse geocoding error: {type(e).__name__}")  # 오류 문구의 주소에 좌표가 들어 있다
     return None
 
 
@@ -1381,6 +1385,48 @@ def read_root():
     return {"message": "InstaEat Backend is running!"}
 
 
+PRIVACY_HTML = """<!doctype html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ReelEat 개인정보처리방침</title>
+<style>body{max-width:680px;margin:0 auto;padding:32px 20px 64px;font:16px/1.7 system-ui,sans-serif;color:#1c1917}
+h1{font-size:26px;line-height:1.3}h2{font-size:19px;margin-top:36px}a{color:#9a3412}
+table{border-collapse:collapse;width:100%}th,td{border:1px solid #d6d3ce;padding:8px 10px;text-align:left;vertical-align:top}</style>
+</head><body>
+<h1>ReelEat 개인정보처리방침</h1>
+<p>시행일: 2026년 12월 26일</p>
+<p>ReelEat은 인스타그램 릴스에 나온 가게를 찾아 휴대폰에 저장하는 앱입니다. 회원 가입이 없고, 광고나 이용 분석 도구를 쓰지 않으며, 개인정보를 팔지 않습니다.</p>
+<h2>서버로 보내는 정보</h2>
+<table>
+<tr><th>정보</th><th>언제, 왜</th><th>보관</th></tr>
+<tr><td>릴스 주소</td><td>분석을 누르거나 공유했을 때, 릴스에서 가게를 찾으려고</td><td>찾은 결과는 서버 메모리에 최대 24시간, 주소는 서버 기록에 최대 30일</td></tr>
+<tr><td>직접 적은 가게 이름</td><td>이름으로 찾기를 눌렀을 때, 지도에서 찾으려고</td><td>서버 기록에 최대 30일</td></tr>
+<tr><td>위치 (허용한 경우만)</td><td>분석하거나 이름으로 찾을 때, 가까운 지점을 먼저 보여주려고</td><td>저장하지 않음</td></tr>
+<tr><td>IP 주소, 앱·기기 종류</td><td>서버에 연결할 때 자동으로, 과도한 호출을 막고 오류를 고치려고</td><td>서버 기록에 최대 30일</td></tr>
+</table>
+<p>모든 통신은 암호화(HTTPS)됩니다. 위치는 앱을 쓰는 동안에만 읽고, 허용하지 않아도 앱을 쓸 수 있습니다.</p>
+<h2>휴대폰에만 있는 정보</h2>
+<p>저장한 가게와 리스트는 휴대폰에만 있습니다. 휴대폰의 백업을 켜 두었다면 본인의 구글 백업에 포함될 수 있습니다. 앱을 열면 복사해 둔 글에 릴스 주소가 있는지 휴대폰 안에서 확인하며, 분석하기를 누르기 전에는 보내지 않습니다.</p>
+<h2>다른 회사에 전달하는 정보</h2>
+<ul>
+<li><b>Google Cloud</b>: 서버 운영, 릴스의 글과 장면에서 가게 이름을 읽는 AI(Gemini)</li>
+<li><b>네이버</b>: 찾을 가게의 이름과 지역</li>
+<li><b>OpenStreetMap(Nominatim)</b>: 어느 도시인지 알아내기 위한, 약 2km 단위로 뭉갠 위치. 가게를 못 찾았을 때는 가게의 이름과 지역</li>
+<li><b>Instagram</b>: 서버가 해당 릴스를 불러올 때의 릴스 주소</li>
+</ul>
+<p>네이버, OpenStreetMap, Instagram에는 이용자의 IP 주소를 보내지 않습니다. 앱에서 지도나 릴스를 열면 그때부터는 해당 서비스의 방침을 따릅니다.</p>
+<h2>삭제</h2>
+<p>저장함에서 가게를 지우거나 앱을 삭제하면 휴대폰의 정보가 지워집니다. 서버 기록은 30일이 지나면 자동으로 지워집니다.</p>
+<h2>문의</h2>
+<p><a href="https://github.com/YunhuPark/ReelEat/issues">GitHub 이슈</a>로 남겨주세요. 누구나 볼 수 있는 곳이니 개인정보는 적지 마세요. 방침이 바뀌면 이 페이지에 알립니다.</p>
+</body></html>"""
+
+
+@app.get("/privacy", response_class=HTMLResponse)
+def privacy_policy():
+    return PRIVACY_HTML
+
+
 def _check_cookie_status() -> dict:
     if not os.path.exists(COOKIE_FILE):
         return {"status": "missing"}
@@ -1547,7 +1593,7 @@ def _extract_reel_restaurants(request: AnalysisRequest, progress=_no_progress) -
     progress("fetch")
     text_content, location_tag, thumbnail_url = get_reel_info(request.url)
     if not text_content:
-        # 운영자용 원인은 로그에만: 대개 Instagram 쿠키 만료 (README의 쿠키 갱신 절차 참고)
+        # 운영자용 원인은 로그에만: 대개 Instagram 쿠키 만료 (README의 Instagram 쿠키 참고)
         print("Reel fetch failed - Instagram cookies may be expired (see README)")
         return error_body("source_unavailable")
 

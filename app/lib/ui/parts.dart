@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import '../core/config.dart';
 import '../core/device.dart';
 import '../core/models.dart';
 import 'theme.dart';
@@ -160,5 +162,17 @@ class _NewListDialogState extends State<_NewListDialog> {
             child: const Text('만들기'),
           ),
         ],
+      );
+}
+
+class PrivacyLink extends StatelessWidget {
+  const PrivacyLink({super.key});
+
+  @override
+  Widget build(BuildContext context) => Center(
+        child: TextButton(
+          onPressed: () => launchUrl(AppConfig.privacyUrl, mode: LaunchMode.externalApplication),
+          child: const Text('개인정보처리방침', style: Type.small),
+        ),
       );
 }

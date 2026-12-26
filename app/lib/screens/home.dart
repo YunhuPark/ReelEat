@@ -170,6 +170,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   for (final (p, km) in near.take(5))
                     PlaceRow(p, trailing: kmLabel(km), onTap: () => _open(p, 'near')),
               ],
+              const SizedBox(height: 28),
+              const PrivacyLink(),
             ],
           );
         },
