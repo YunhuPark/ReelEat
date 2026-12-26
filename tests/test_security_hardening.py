@@ -51,3 +51,24 @@ def test_rate_limit_per_ip(monkeypatch):
     assert statuses[:2] == [200, 200]
     assert statuses[2:] == [429, 429]
     main._rate_buckets.clear()
+
+
+def test_location_is_blurred_and_never_logged(monkeypatch, capsys):
+    """/privacy 에 적은 약속: 도시를 찾을 때는 뭉갠 위치만 보내고, 좌표는 기록하지 않는다."""
+    sent = {}
+
+    def fail(url, params, **kwargs):
+        sent.update(params)
+        raise RuntimeError(f"timeout for {url}?lat={params['lat']}")
+
+    monkeypatch.setattr(main.requests, "get", fail)
+    assert main.get_city_from_gps(37.55634, 126.92361) is None
+    assert (sent["lat"], sent["lon"]) == (37.56, 126.92)
+    assert "37.5" not in capsys.readouterr().out
+
+
+def test_privacy_page_is_public(monkeypatch):
+    monkeypatch.setattr(main, "API_TOKEN", "secret")
+    response = TestClient(main.app).get("/privacy")
+    assert response.status_code == 200
+    assert "개인정보처리방침" in response.text

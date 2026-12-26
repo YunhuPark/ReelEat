@@ -149,3 +149,27 @@ def test_details_validates_and_is_guarded(monkeypatch):
     assert bad.status_code == 422 and bad.json()["code"] == "invalid_request"
     monkeypatch.setattr(main, "API_TOKEN", "t")
     assert client.post("/places/details", json={"name": "x"}).status_code == 401
+
+
+@pytest.mark.parametrize("raw, city", [("서울특별시", "서울"), ("부산광역시", "부산"), ("포천시", "포천"), ("양평군", "양평")])
+def test_city_name_is_trimmed_for_search(monkeypatch, raw, city):
+    monkeypatch.undo()  # _isolate 가 바꿔 둔 함수를 되돌린다
+    response = type("R", (), {"status_code": 200, "json": lambda self: {"address": {"city": raw}}})()
+    monkeypatch.setattr(main.requests, "get", lambda *a, **k: response)
+    assert main.get_city_from_gps(37.5, 127.0) == city
+
+
+@pytest.mark.parametrize("raw, value", [("abc_123\n", "abc_123"), ("키가 아닌 글", ""), ("two words", "")])
+def test_naver_key_that_cannot_be_a_header_is_ignored(monkeypatch, raw, value):
+    monkeypatch.setenv("NAVER_CLIENT_SECRET", raw)
+    assert main._header_safe_env("NAVER_CLIENT_SECRET") == value
+
+
+def test_lookup_reads_leading_word_as_area(search):
+    """"을지로 우래옥": 이름이 을지로인 다른 가게가 아니라 우래옥이어야 한다."""
+    wanted = item("<b>나래옥</b>", "서울특별시 중구 주교동 1", "서울특별시 중구 창경궁로 1")
+    other = item("<b>을지로</b>포차", "서울특별시 중구 을지로3가 2")
+    search({"을지로 나래옥": [wanted], "나래옥 을지로": [wanted], "을지로": [other]})
+    body = TestClient(main.app).post("/places/lookup", json={"name": "을지로 나래옥"}).json()
+    assert body["restaurants"][0]["coordinates"]["name"] == "나래옥"
+    assert body["restaurants"][0]["match"]["confidence"] == "high"

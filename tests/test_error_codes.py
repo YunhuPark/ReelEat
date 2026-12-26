@@ -135,3 +135,21 @@ def test_unhandled_exception_is_internal_error(monkeypatch):
     assert response.status_code == 500
     _assert_error(response.json(), "internal_error")
     assert "secret detail" not in response.text
+
+
+def test_retired_model_falls_through_to_next_without_waiting(monkeypatch):
+    """없어진 모델의 404 문구에는 generateContent 가 들어 있다. 이걸 rate limit 으로 읽으면 안 된다."""
+    tried = []
+
+    class Models:
+        def generate_content(self, model, contents):
+            tried.append(model)
+            if model == "old":
+                raise RuntimeError("404 NOT_FOUND: old is not supported for generateContent")
+            return type("R", (), {"text": '{"restaurants": []}'})()
+
+    monkeypatch.setattr(main, "client", type("C", (), {"models": Models()})())
+    monkeypatch.setattr(main, "GEMINI_MODELS", ["old", "new"])
+    monkeypatch.setattr(main.time, "sleep", lambda s: pytest.fail("기다리면 안 된다"))
+    assert main.analyze_text_with_gemini("캡션") == {"restaurants": []}
+    assert tried == ["old", "new"]

@@ -1,6 +1,6 @@
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 from dotenv import load_dotenv
 import uvicorn
@@ -29,9 +29,25 @@ api_key = os.environ.get("GEMINI_API_KEY")
 client = None
 if api_key:
     client = genai.Client(api_key=api_key)
+elif os.environ.get("GEMINI_VERTEX_PROJECT"):
+    # Google Cloud 위에서는 키 대신 서버 서비스 계정의 권한으로 부른다
+    client = genai.Client(vertexai=True, project=os.environ["GEMINI_VERTEX_PROJECT"], location="global")
 
-NAVER_SEARCH_CLIENT_ID = os.environ.get("NAVER_CLIENT_ID", "")
-NAVER_SEARCH_CLIENT_SECRET = os.environ.get("NAVER_CLIENT_SECRET", "")
+# 앞에서부터 시도한다. 모델은 1년쯤 지나면 없어지므로(404) 환경변수로도 바꿀 수 있게 둔다.
+GEMINI_MODELS = [m.strip() for m in os.environ.get(
+    "GEMINI_MODELS", "gemini-3.5-flash-lite,gemini-3.5-flash").split(",") if m.strip()]
+
+def _header_safe_env(name: str) -> str:
+    """HTTP 헤더에 못 쓰는 값(한글, 공백 등)은 빈 값으로 본다. 그대로 두면 모든 가게 검색이 예외로 끝난다."""
+    value = os.environ.get(name, "").strip()
+    if not re.fullmatch(r"[\x21-\x7e]*", value):
+        print(f"{name} 에 쓸 수 없는 글자가 있어 무시합니다")
+        return ""
+    return value
+
+
+NAVER_SEARCH_CLIENT_ID = _header_safe_env("NAVER_CLIENT_ID")
+NAVER_SEARCH_CLIENT_SECRET = _header_safe_env("NAVER_CLIENT_SECRET")
 
 app = FastAPI()
 
@@ -255,6 +271,8 @@ def _yt_dlp_attempts() -> list[dict]:
         attempts.append({"cookiefile": COOKIE_FILE, "_label": "cookies.txt"})
     attempts.append({"cookiesfrombrowser": ("chrome",), "_label": "chrome"})
     attempts.append({"cookiesfrombrowser": ("edge",), "_label": "edge"})
+    # 서버에는 브라우저가 없다. 쿠키가 없거나 만료됐어도 공개 릴스는 열릴 수 있다.
+    attempts.append({"_label": "no cookies"})
     return attempts
 
 
@@ -347,7 +365,7 @@ Return JSON:
 - JSON only, no markdown
 """
     hit_rate_limit = False
-    for model in ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.0-flash-lite"]:
+    for model in GEMINI_MODELS:
         for attempt in range(2):
             try:
                 response = client.models.generate_content(model=model, contents=prompt)
@@ -359,7 +377,7 @@ Return JSON:
                 is_key_error = ("403" in err or "permission_denied" in err.lower()
                                 or "leaked" in err.lower() or "api key" in err.lower())
                 is_rate = ("429" in err or "resource_exhausted" in err.lower()
-                           or "quota" in err.lower() or "rate" in err.lower())
+                           or "quota" in err.lower() or "rate limit" in err.lower())
                 is_unavail = ("503" in err or "unavailable" in err.lower()
                               or "overloaded" in err.lower())
                 if is_key_error:
@@ -468,7 +486,7 @@ def analyze_frames_with_gemini(frames: list[bytes]) -> dict:
 JSON만 반환: {"name":"...","location":"...","menu":[...],"category":"..."}
 확실하지 않으면 null 사용."""))
 
-        for model in ["gemini-2.5-flash", "gemini-2.5-flash-lite"]:
+        for model in GEMINI_MODELS:
             try:
                 response = client.models.generate_content(model=model, contents=contents)
                 print(f"Frame analysis ({model}): {response.text[:200]}")
@@ -524,7 +542,11 @@ def _naver_search_items(query: str, display: int = 5) -> list:
 
 
 def get_city_from_gps(lat: float, lng: float) -> str | None:
-    """GPS → 시/군/구 이름 (OSM Nominatim, 무료·무키)"""
+    """GPS → 시/군/구 이름 (OSM Nominatim, 무료·무키)
+
+    도시만 알면 되므로 약 2km 간격으로 뭉갠 위치를 보내고, 좌표는 로그에 남기지 않는다. (/privacy 에 적은 약속)
+    """
+    lat, lng = round(lat * 50) / 50, round(lng * 50) / 50
     try:
         res = requests.get(
             "https://nominatim.openstreetmap.org/reverse",
@@ -536,11 +558,11 @@ def get_city_from_gps(lat: float, lng: float) -> str | None:
             addr = res.json().get("address", {})
             city = (addr.get("city") or addr.get("county") or
                     addr.get("town") or addr.get("village") or "")
-            city = re.sub(r'[시군구]$', '', city).strip()
-            print(f"City from GPS ({lat:.4f},{lng:.4f}): {city!r}")
+            city = re.sub(r'(특별자치시|특별시|광역시|[시군구])$', '', city).strip()
+            print("City from GPS: found" if city else "City from GPS: none")
             return city or None
     except Exception as e:
-        print(f"Reverse geocoding error: {e}")
+        print(f"Reverse geocoding error: {type(e).__name__}")  # 오류 문구의 주소에 좌표가 들어 있다
     return None
 
 
@@ -651,10 +673,12 @@ def _match_info(reason: str | None = None, candidates: list | None = None) -> di
 
 
 def naver_local_search_best(name: str, location: str = None,
-                            user_lat: float = None, user_lng: float = None) -> dict | None:
+                            user_lat: float = None, user_lng: float = None,
+                            only_with_area: bool = False) -> dict | None:
     """이름이 맞는 지점 가운데 가장 그럴듯한 곳. 확실한 정도와 다른 후보는 match 에 담는다.
 
     릴스에 나온 지역이 먼저, 그다음이 사용자와의 거리다.
+    only_with_area: 지역을 넣은 검색에서 나온 것만 믿는다. (이름만으로 다시 찾지 않는다)
     """
     if not name:
         return None
@@ -664,6 +688,8 @@ def naver_local_search_best(name: str, location: str = None,
     queries = [name]
     if not vague:
         queries.insert(0, f"{name} {location}")
+        if only_with_area:
+            queries = queries[:1]
     elif has_gps:
         city = get_city_from_gps(user_lat, user_lng)
         if city:
@@ -739,7 +765,7 @@ def nominatim_search(query: str) -> dict | None:
     try:
         res = requests.get(
             "https://nominatim.openstreetmap.org/search",
-            headers={"User-Agent": "InstaEat/1.0 (byunhu35@gmail.com)"},
+            headers={"User-Agent": "InstaEat-App/1.0"},
             params={"q": query, "format": "json", "countrycodes": "kr", "limit": 1},
             timeout=10
         )
@@ -1359,6 +1385,48 @@ def read_root():
     return {"message": "InstaEat Backend is running!"}
 
 
+PRIVACY_HTML = """<!doctype html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ReelEat 개인정보처리방침</title>
+<style>body{max-width:680px;margin:0 auto;padding:32px 20px 64px;font:16px/1.7 system-ui,sans-serif;color:#1c1917}
+h1{font-size:26px;line-height:1.3}h2{font-size:19px;margin-top:36px}a{color:#9a3412}
+table{border-collapse:collapse;width:100%}th,td{border:1px solid #d6d3ce;padding:8px 10px;text-align:left;vertical-align:top}</style>
+</head><body>
+<h1>ReelEat 개인정보처리방침</h1>
+<p>시행일: 2026년 12월 26일</p>
+<p>ReelEat은 인스타그램 릴스에 나온 가게를 찾아 휴대폰에 저장하는 앱입니다. 회원 가입이 없고, 광고나 이용 분석 도구를 쓰지 않으며, 개인정보를 팔지 않습니다.</p>
+<h2>서버로 보내는 정보</h2>
+<table>
+<tr><th>정보</th><th>언제, 왜</th><th>보관</th></tr>
+<tr><td>릴스 주소</td><td>분석을 누르거나 공유했을 때, 릴스에서 가게를 찾으려고</td><td>찾은 결과는 서버 메모리에 최대 24시간, 주소는 서버 기록에 최대 30일</td></tr>
+<tr><td>직접 적은 가게 이름</td><td>이름으로 찾기를 눌렀을 때, 지도에서 찾으려고</td><td>서버 기록에 최대 30일</td></tr>
+<tr><td>위치 (허용한 경우만)</td><td>분석하거나 이름으로 찾을 때, 가까운 지점을 먼저 보여주려고</td><td>저장하지 않음</td></tr>
+<tr><td>IP 주소, 앱·기기 종류</td><td>서버에 연결할 때 자동으로, 과도한 호출을 막고 오류를 고치려고</td><td>서버 기록에 최대 30일</td></tr>
+</table>
+<p>모든 통신은 암호화(HTTPS)됩니다. 위치는 앱을 쓰는 동안에만 읽고, 허용하지 않아도 앱을 쓸 수 있습니다.</p>
+<h2>휴대폰에만 있는 정보</h2>
+<p>저장한 가게와 리스트는 휴대폰에만 있습니다. 휴대폰의 백업을 켜 두었다면 본인의 구글 백업에 포함될 수 있습니다. 앱을 열면 복사해 둔 글에 릴스 주소가 있는지 휴대폰 안에서 확인하며, 분석하기를 누르기 전에는 보내지 않습니다.</p>
+<h2>다른 회사에 전달하는 정보</h2>
+<ul>
+<li><b>Google Cloud</b>: 서버 운영, 릴스의 글과 장면에서 가게 이름을 읽는 AI(Gemini)</li>
+<li><b>네이버</b>: 찾을 가게의 이름과 지역</li>
+<li><b>OpenStreetMap(Nominatim)</b>: 어느 도시인지 알아내기 위한, 약 2km 단위로 뭉갠 위치. 가게를 못 찾았을 때는 가게의 이름과 지역</li>
+<li><b>Instagram</b>: 서버가 해당 릴스를 불러올 때의 릴스 주소</li>
+</ul>
+<p>네이버, OpenStreetMap, Instagram에는 이용자의 IP 주소를 보내지 않습니다. 앱에서 지도나 릴스를 열면 그때부터는 해당 서비스의 방침을 따릅니다.</p>
+<h2>삭제</h2>
+<p>저장함에서 가게를 지우거나 앱을 삭제하면 휴대폰의 정보가 지워집니다. 서버 기록은 30일이 지나면 자동으로 지워집니다.</p>
+<h2>문의</h2>
+<p><a href="https://github.com/YunhuPark/ReelEat/issues">GitHub 이슈</a>로 남겨주세요. 누구나 볼 수 있는 곳이니 개인정보는 적지 마세요. 방침이 바뀌면 이 페이지에 알립니다.</p>
+</body></html>"""
+
+
+@app.get("/privacy", response_class=HTMLResponse)
+def privacy_policy():
+    return PRIVACY_HTML
+
+
 def _check_cookie_status() -> dict:
     if not os.path.exists(COOKIE_FILE):
         return {"status": "missing"}
@@ -1403,7 +1471,7 @@ def health_check():
     status = {
         "status": "ok" if cookie_ok else "degraded",
         "gemini": gemini_status,
-        "naver": "ok" if NAVER_SEARCH_CLIENT_ID else "missing_key",
+        "naver": "ok" if NAVER_SEARCH_CLIENT_ID and NAVER_SEARCH_CLIENT_SECRET else "missing_key",
         "instagram_cookies": "ok" if cookie_ok else "degraded",
         "cache_entries": len(_analyze_cache),
         "analyze_slots_available": _analyze_semaphore._value,
@@ -1468,7 +1536,7 @@ def get_review_summary(request: ReviewRequest):
 요약만 출력:
 """
     hit_rate_limit = False
-    for model in ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.0-flash-lite"]:
+    for model in GEMINI_MODELS:
         try:
             response = client.models.generate_content(model=model, contents=prompt)
             summary = response.text.strip().strip('"')
@@ -1477,7 +1545,7 @@ def get_review_summary(request: ReviewRequest):
             err = str(e)
             print(f"Review Gemini error ({model}): {err[:300]}")
             is_rate = ("429" in err or "resource_exhausted" in err.lower()
-                       or "quota" in err.lower() or "rate" in err.lower())
+                       or "quota" in err.lower() or "rate limit" in err.lower())
             if is_rate:
                 hit_rate_limit = True
                 time.sleep(5)
@@ -1525,7 +1593,7 @@ def _extract_reel_restaurants(request: AnalysisRequest, progress=_no_progress) -
     progress("fetch")
     text_content, location_tag, thumbnail_url = get_reel_info(request.url)
     if not text_content:
-        # 운영자용 원인은 로그에만: 대개 Instagram 쿠키 만료 (README의 쿠키 갱신 절차 참고)
+        # 운영자용 원인은 로그에만: 대개 Instagram 쿠키 만료 (README의 Instagram 쿠키 참고)
         print("Reel fetch failed - Instagram cookies may be expired (see README)")
         return error_body("source_unavailable")
 
@@ -1690,9 +1758,12 @@ def lookup_place(request: PlaceLookupRequest):
     coords = None
     words = name.split()
     if not location and len(words) > 1:
-        # "가나돈카츠 연남"처럼 동네를 붙여 적었을 수 있다. 통째로 안 나오면 끝 단어를 지역으로 본다.
-        for guess in ((name, None), (" ".join(words[:-1]), words[-1])):
-            coords = naver_local_search_best(*guess, lat, lng)
+        # "가나돈카츠 연남", "연남 가나돈카츠"처럼 동네를 붙여 적었을 수 있다. 통째로 안 나오면 끝이나 앞 단어를 지역으로 본다.
+        # 어느 쪽이 동네인지 모르니 둘을 함께 넣은 검색부터 본다. 이름만으로 찾으면 "을지로 우래옥"이 아무 을지로 가게나 된다.
+        area_last = (" ".join(words[:-1]), words[-1])
+        area_first = (" ".join(words[1:]), words[0])
+        for guess, only_with_area in (((name, None), False), (area_last, True), (area_first, True), (area_last, False)):
+            coords = naver_local_search_best(*guess, lat, lng, only_with_area=only_with_area)
             if coords:
                 name, location = guess
                 break

@@ -6,6 +6,9 @@ class AppConfig {
     defaultValue: 'http://10.0.2.2:8000',
   );
 
+  /// 개인정보처리방침. 스토어 규칙에 따라 앱 안에서도 열 수 있어야 한다.
+  static Uri get privacyUrl => Uri.parse(apiBaseUrl).replace(path: '/privacy');
+
   /// 서버에 API_TOKEN 을 설정했을 때만 필요. 앱에 넣은 값은 꺼내 볼 수 있으므로
   /// 비밀이 아니라 "아무나 호출하지 않게" 하는 정도로만 본다.
   static const apiToken = String.fromEnvironment('API_TOKEN');

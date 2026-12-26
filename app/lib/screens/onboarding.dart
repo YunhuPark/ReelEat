@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../app.dart';
+import '../ui/parts.dart';
 import '../ui/theme.dart';
 
 /// 01 온보딩. 가치 한 문장, 쓰는 법 세 단계, 위치를 왜 묻는지.
@@ -63,7 +64,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                     Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                       const SizedBox(height: 12),
                       const Text(
-                        '위치는 프랜차이즈 가게의 가까운 지점을 고르고, 저장한 곳까지의 거리를 보여줄 때만 써요.',
+                        '위치는 가까운 지점을 고를 때 서버로 보내고, 저장한 곳까지의 거리를 보여줄 때 써요. 서버에 저장하지 않아요.',
                         style: Type.small,
                       ),
                       const SizedBox(height: 16),
@@ -75,6 +76,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                         onPressed: _busy ? null : () => _start(askLocation: false),
                         child: const Text('위치 없이 시작하기'),
                       ),
+                      const PrivacyLink(),
                     ]),
                   ],
                 ),
