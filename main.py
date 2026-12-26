@@ -29,6 +29,13 @@ api_key = os.environ.get("GEMINI_API_KEY")
 client = None
 if api_key:
     client = genai.Client(api_key=api_key)
+elif os.environ.get("GEMINI_VERTEX_PROJECT"):
+    # Google Cloud 위에서는 키 대신 서버 서비스 계정의 권한으로 부른다
+    client = genai.Client(vertexai=True, project=os.environ["GEMINI_VERTEX_PROJECT"], location="global")
+
+# 앞에서부터 시도한다. 모델은 1년쯤 지나면 없어지므로(404) 환경변수로도 바꿀 수 있게 둔다.
+GEMINI_MODELS = [m.strip() for m in os.environ.get(
+    "GEMINI_MODELS", "gemini-3.5-flash-lite,gemini-3.5-flash").split(",") if m.strip()]
 
 NAVER_SEARCH_CLIENT_ID = os.environ.get("NAVER_CLIENT_ID", "")
 NAVER_SEARCH_CLIENT_SECRET = os.environ.get("NAVER_CLIENT_SECRET", "")
@@ -349,7 +356,7 @@ Return JSON:
 - JSON only, no markdown
 """
     hit_rate_limit = False
-    for model in ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.0-flash-lite"]:
+    for model in GEMINI_MODELS:
         for attempt in range(2):
             try:
                 response = client.models.generate_content(model=model, contents=prompt)
@@ -361,7 +368,7 @@ Return JSON:
                 is_key_error = ("403" in err or "permission_denied" in err.lower()
                                 or "leaked" in err.lower() or "api key" in err.lower())
                 is_rate = ("429" in err or "resource_exhausted" in err.lower()
-                           or "quota" in err.lower() or "rate" in err.lower())
+                           or "quota" in err.lower() or "rate limit" in err.lower())
                 is_unavail = ("503" in err or "unavailable" in err.lower()
                               or "overloaded" in err.lower())
                 if is_key_error:
@@ -470,7 +477,7 @@ def analyze_frames_with_gemini(frames: list[bytes]) -> dict:
 JSON만 반환: {"name":"...","location":"...","menu":[...],"category":"..."}
 확실하지 않으면 null 사용."""))
 
-        for model in ["gemini-2.5-flash", "gemini-2.5-flash-lite"]:
+        for model in GEMINI_MODELS:
             try:
                 response = client.models.generate_content(model=model, contents=contents)
                 print(f"Frame analysis ({model}): {response.text[:200]}")
@@ -538,7 +545,7 @@ def get_city_from_gps(lat: float, lng: float) -> str | None:
             addr = res.json().get("address", {})
             city = (addr.get("city") or addr.get("county") or
                     addr.get("town") or addr.get("village") or "")
-            city = re.sub(r'[시군구]$', '', city).strip()
+            city = re.sub(r'(특별자치시|특별시|광역시|[시군구])$', '', city).strip()
             print(f"City from GPS ({lat:.4f},{lng:.4f}): {city!r}")
             return city or None
     except Exception as e:
@@ -1470,7 +1477,7 @@ def get_review_summary(request: ReviewRequest):
 요약만 출력:
 """
     hit_rate_limit = False
-    for model in ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.0-flash-lite"]:
+    for model in GEMINI_MODELS:
         try:
             response = client.models.generate_content(model=model, contents=prompt)
             summary = response.text.strip().strip('"')
@@ -1479,7 +1486,7 @@ def get_review_summary(request: ReviewRequest):
             err = str(e)
             print(f"Review Gemini error ({model}): {err[:300]}")
             is_rate = ("429" in err or "resource_exhausted" in err.lower()
-                       or "quota" in err.lower() or "rate" in err.lower())
+                       or "quota" in err.lower() or "rate limit" in err.lower())
             if is_rate:
                 hit_rate_limit = True
                 time.sleep(5)

@@ -60,16 +60,16 @@ if (-not (Invoke-GcloudText 'services enable secretmanager.googleapis.com').Ok) 
 
 Write-Host "`n키를 붙여넣고 Enter 를 누르세요. 값은 화면에 보이지 않습니다. 건너뛰려면 그냥 Enter.`n"
 $keys = [ordered]@{
-    'gemini-api-key'      = 'Gemini API 키'
-    'naver-client-id'     = '네이버 검색 API Client ID'
-    'naver-client-secret' = '네이버 검색 API Client Secret'
+    'naver-client-id'     = '[필수] 네이버 검색 API Client ID'
+    'naver-client-secret' = '[필수] 네이버 검색 API Client Secret'
+    'gemini-api-key'      = '[선택] Gemini API 키 (없으면 서버 계정 권한으로 부름)'
 }
 foreach ($name in $keys.Keys) {
     $value = Read-Hidden $keys[$name]
     if ($value) { Save-Secret $name $utf8.GetBytes($value) } else { Write-Host '  건너뜀' }
 }
 
-$path = (Read-Host '인스타그램 cookies.txt 파일 경로').Trim().Trim('"')
+$path = (Read-Host '[선택] 인스타그램 cookies.txt 파일 경로 (공개 릴스는 없어도 열림)').Trim().Trim('"')
 if (-not $path) { Write-Host '  건너뜀' }
 elseif (-not (Test-Path -LiteralPath $path -PathType Leaf)) { Write-Host '  파일이 없습니다. 건너뜁니다.' -ForegroundColor Yellow }
 else {

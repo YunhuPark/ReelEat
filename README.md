@@ -17,7 +17,7 @@
 | AI 분석 | Google Gemini API |
 | 영상 추출 | yt-dlp |
 | 맛집 검색 | 네이버 지역 검색 API |
-| 배포 | Railway |
+| 배포 | Google Cloud Run (서울) |
 | 앱 클라이언트 | Flutter (Android) |
 
 ## API 엔드포인트
@@ -166,14 +166,16 @@
 
 ## 환경 변수
 
-Railway Variables 탭에서 설정:
+로컬에서는 `.env`, 배포에서는 아래 [배포](#배포-google-cloud-run) 스크립트로 넣습니다.
 
 | 키 | 설명 |
 |----|------|
-| `GEMINI_API_KEY` | Google Gemini API 키 |
+| `GEMINI_API_KEY` | Google Gemini API 키. 없으면 `GEMINI_VERTEX_PROJECT` 를 씁니다 |
+| `GEMINI_VERTEX_PROJECT` | Google Cloud 프로젝트 ID. 키 없이 실행 계정의 권한으로 Gemini 를 부릅니다 |
+| `GEMINI_MODELS` | (선택) 쉼표로 나눈 모델 이름. 앞에서부터 시도합니다. 모델이 없어지면(404) 여기서 바꿉니다 |
 | `NAVER_CLIENT_ID` | 네이버 검색 API Client ID |
 | `NAVER_CLIENT_SECRET` | 네이버 검색 API Secret |
-| `INSTAGRAM_COOKIES_B64` | Instagram 쿠키 (Base64 인코딩) |
+| `INSTAGRAM_COOKIES_B64` | (선택) Instagram 쿠키 (Base64 인코딩). 없으면 로그인 없이 열리는 공개 릴스만 분석합니다 |
 | `API_TOKEN` | (선택) 앱 전용 호출 토큰. 설정 시 `X-API-Token` 헤더 검증 |
 | `ENABLE_DEBUG_ROUTES` | (선택) `1` 일 때만 디버그 라우트 등록 |
 | `RATE_LIMIT_PER_MINUTE` | (선택) IP당 분당 호출 수 (기본 20) |
@@ -185,13 +187,11 @@ Railway Variables 탭에서 설정:
 Instagram 쿠키는 수개월 주기로 만료됩니다. 만료 시 아래 절차로 갱신하세요.
 
 1. Chrome에서 Instagram 로그인 후 완전히 종료
-2. 아래 명령어로 쿠키 추출 및 Base64 인코딩:
+2. 아래 명령어로 쿠키 추출:
 ```powershell
 yt-dlp --cookies-from-browser chrome --cookies cookies.txt "https://www.instagram.com/reel/any/"
-$b64 = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes("cookies.txt"))
-Write-Output $b64
 ```
-3. 출력된 값을 Railway → Variables → `INSTAGRAM_COOKIES_B64` 에 업데이트
+3. `deploy\set-secrets.ps1` 을 다시 실행해 마지막 칸에 `cookies.txt` 경로를 넣고, `deploy\deploy.ps1` 로 다시 배포
 
 ## 로컬 실행
 
@@ -200,6 +200,21 @@ pip install -r requirements.txt
 # .env 파일에 환경변수 설정 후
 uvicorn main:app --reload
 ```
+
+## 배포 (Google Cloud Run)
+
+`gcloud` 로그인과 결제가 연결된 프로젝트가 필요합니다.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy\set-secrets.ps1 -Project <프로젝트 ID>  # 키를 Secret Manager 에
+powershell -ExecutionPolicy Bypass -File deploy\deploy.ps1 -Project <프로젝트 ID>       # 서버 배포
+powershell -ExecutionPolicy Bypass -File deploy\build-apk.ps1 -Project <프로젝트 ID>    # 폰에 설치할 APK
+```
+
+- 작업 상태·캐시·호출 제한이 메모리에 있어 인스턴스를 1개로 고정합니다(`--max-instances 1`). 안 쓰면 꺼지고, 그때 진행 중이던 작업도 사라집니다.
+- 분석이 응답을 보낸 뒤에도 돌기 때문에 CPU 를 계속 씁니다(`--no-cpu-throttling`).
+- 처음 한 번 필요한 준비: API `run cloudbuild artifactregistry secretmanager iam aiplatform` 켜기, 서비스 계정 `reeleat-run`(Secret Manager 접근자, Vertex AI 사용자)과 `reeleat-build`(Cloud Run 빌더), 비밀 `api-token`(무작위 앱 토큰)과 `apk-debug-keystore-b64`(APK 서명 키), 비공개 버킷 `<프로젝트 ID>-apk`.
+- APK 에는 앱 토큰이 들어 있으니 공개된 곳에 올리지 마세요.
 
 ## 앱 (`app/`)
 

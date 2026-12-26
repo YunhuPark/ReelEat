@@ -149,3 +149,11 @@ def test_details_validates_and_is_guarded(monkeypatch):
     assert bad.status_code == 422 and bad.json()["code"] == "invalid_request"
     monkeypatch.setattr(main, "API_TOKEN", "t")
     assert client.post("/places/details", json={"name": "x"}).status_code == 401
+
+
+@pytest.mark.parametrize("raw, city", [("서울특별시", "서울"), ("부산광역시", "부산"), ("포천시", "포천"), ("양평군", "양평")])
+def test_city_name_is_trimmed_for_search(monkeypatch, raw, city):
+    monkeypatch.undo()  # _isolate 가 바꿔 둔 함수를 되돌린다
+    response = type("R", (), {"status_code": 200, "json": lambda self: {"address": {"city": raw}}})()
+    monkeypatch.setattr(main.requests, "get", lambda *a, **k: response)
+    assert main.get_city_from_gps(37.5, 127.0) == city

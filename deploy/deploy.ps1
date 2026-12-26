@@ -12,7 +12,7 @@ $env:CLOUDSDK_CORE_DISABLE_PROMPTS = '1'
 
 $secrets = [ordered]@{
     'API_TOKEN'             = 'api-token'
-    'GEMINI_API_KEY'        = 'gemini-api-key'
+    'GEMINI_API_KEY'        = 'gemini-api-key'        # 없으면 서비스 계정 권한(Vertex AI)으로 부른다
     'NAVER_CLIENT_ID'       = 'naver-client-id'
     'NAVER_CLIENT_SECRET'   = 'naver-client-secret'
     'INSTAGRAM_COOKIES_B64' = 'instagram-cookies-b64'
@@ -31,7 +31,7 @@ $options = @(
     '--service-account', "reeleat-run@$Project.iam.gserviceaccount.com",
     '--build-service-account', "projects/$Project/serviceAccounts/reeleat-build@$Project.iam.gserviceaccount.com",
     '--set-secrets', ($mapped -join ','),
-    '--set-env-vars', 'RATE_LIMIT_PER_MINUTE=10,RATE_LIMIT_GLOBAL_PER_MINUTE=20',
+    '--set-env-vars', "RATE_LIMIT_PER_MINUTE=10,RATE_LIMIT_GLOBAL_PER_MINUTE=20,GEMINI_VERTEX_PROJECT=$Project",
     '--no-cpu-throttling', '--min-instances', '0', '--max-instances', '1', '--concurrency', '40',
     '--cpu', '1', '--memory', '1Gi', '--timeout', '300',
     '--allow-unauthenticated'
