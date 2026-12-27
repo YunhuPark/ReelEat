@@ -22,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 import requests
 from datetime import datetime, timedelta
 from difflib import SequenceMatcher
+from urllib.parse import urlsplit
 from google import genai
 from google.genai import types
 
@@ -222,6 +223,7 @@ import math
 import base64
 import yt_dlp
 
+MAX_PHOTO_BYTES = 10 * 1024 * 1024
 COOKIE_FILE = os.path.join(os.path.dirname(__file__), "cookies.txt")
 
 # Railway 배포 시 환경변수에서 쿠키 복원
@@ -266,28 +268,39 @@ def _yt_dlp_attempts() -> list[dict]:
 
 # ── 1. 캡션 + 위치 태그 + 썸네일 추출 ────────────────────────────────────────────
 
+def _post_items(info: dict) -> list[dict]:
+    """여러 장짜리 게시물이면 각 장, 아니면 자기 자신."""
+    return [item for item in info.get("entries") or [] if item] or [info]
+
+
 def get_reel_info(url: str) -> tuple[str | None, str | None, str | None]:
     """Returns (text_content, location_tag, thumbnail_url)"""
     for attempt in _yt_dlp_attempts():
         label = attempt.pop("_label")
         try:
             print(f"Info extraction: {url} (via {label})")
-            ydl_opts = {"quiet": True, "no_warnings": True, **attempt}
+            # 사진 게시물에는 영상이 없다. 그래도 캡션은 읽어야 하므로 영상이 없다고 멈추지 않게 한다.
+            ydl_opts = {"quiet": True, "no_warnings": True, "ignore_no_formats_error": True, **attempt}
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(url, download=False)
-                description = info.get('description', '')
-                title = info.get('title', '')
+                items = _post_items(info)
+                description = info.get('description') or items[0].get('description') or ''
+                title = info.get('title') or ''
                 text = f"Title: {title}\nDescription: {description}"
 
-                location_tag = info.get('location')
+                location_tag = info.get('location') or items[0].get('location')
                 if isinstance(location_tag, dict):
                     location_tag = location_tag.get('name')
 
-                thumbnail_url = info.get('thumbnail')
+                thumbnail_url = info.get('thumbnail') or items[0].get('thumbnail')
                 if not thumbnail_url:
                     thumbs = info.get('thumbnails', [])
                     if thumbs:
                         thumbnail_url = thumbs[-1].get('url')
+
+                if not description and not thumbnail_url and not any(i.get('formats') for i in items):
+                    print(f"Empty post ({label})")
+                    continue
 
                 print(f"Text len={len(text)}, geotag={'yes' if location_tag else 'no'}, thumb={'yes' if thumbnail_url else 'no'}")
                 return text, location_tag or None, thumbnail_url or None
@@ -399,7 +412,40 @@ def _parse_gemini_json(text: str) -> dict:
 
 # ── 3. 영상 프레임 분석 (폴백) ────────────────────────────────────────────────────
 
+def _is_instagram_image(url: str) -> bool:
+    parts = urlsplit(url)
+    return parts.scheme == "https" and (parts.hostname or "").endswith((".cdninstagram.com", ".fbcdn.net"))
+
+
+def extract_post_photos(url: str, n: int = 6) -> list[bytes]:
+    """영상이 없는 게시물에서 사진을 받아 온다."""
+    for attempt in _yt_dlp_attempts():
+        label = attempt.pop("_label")
+        try:
+            with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True,
+                                   "ignore_no_formats_error": True, **attempt}) as ydl:
+                info = ydl.extract_info(url, download=False)
+        except Exception as e:
+            print(f"Photo lookup failed ({label}): {e}")
+            continue
+        photos = []
+        for item in _post_items(info)[:n]:
+            image_url = item.get("thumbnail") or ""
+            if not _is_instagram_image(image_url):
+                continue
+            try:
+                res = requests.get(image_url, timeout=10, allow_redirects=False)
+                if res.status_code == 200 and len(res.content) <= MAX_PHOTO_BYTES:
+                    photos.append(res.content)
+            except Exception as e:
+                print(f"Photo download failed: {type(e).__name__}")
+        print(f"Photos: {len(photos)}")
+        return photos
+    return []
+
+
 def extract_frames_from_video(url: str, n: int = 6) -> list[bytes]:
+    """영상 장면 n 개. 영상을 받을 수 없으면 게시물 사진을 대신 쓴다."""
     tmpdir = tempfile.mkdtemp(prefix="instaeat_")
     frames = []
     try:
@@ -424,7 +470,7 @@ def extract_frames_from_video(url: str, n: int = 6) -> list[bytes]:
                 print(f"Video download failed ({label}): {e}")
 
         if not video_file:
-            return []
+            return extract_post_photos(url, n)
 
         for i in range(n):
             frame_path = os.path.join(tmpdir, f"frame_{i}.jpg")
@@ -458,7 +504,7 @@ def analyze_frames_with_gemini(frames: list[bytes]) -> dict:
             contents.append(types.Part(
                 inline_data=types.Blob(mime_type="image/jpeg", data=frame_bytes)
             ))
-        contents.append(types.Part(text="""이 이미지들은 인스타그램 음식 릴스의 프레임입니다.
+        contents.append(types.Part(text="""이 이미지들은 인스타그램 음식 릴스의 프레임이나 게시물 사진입니다.
 다음을 꼼꼼히 찾아주세요:
 - 간판, 로고, 상호명 텍스트
 - 자막/텍스트 오버레이에 나오는 주소, 위치, 매장명
