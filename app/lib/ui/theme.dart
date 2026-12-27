@@ -14,7 +14,6 @@ abstract final class Tone {
   static const mist = Color(0xFFF6F5F2);
   static const ok = Color(0xFF15803D);
   static const okSoft = Color(0xFFECFDF3);
-  static const star = Color(0xFFF59E0B);
 }
 
 ThemeData buildTheme() {

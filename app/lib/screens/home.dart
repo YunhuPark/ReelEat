@@ -373,7 +373,6 @@ class PlaceRow extends StatelessWidget {
                   Text(place.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: Type.name),
                   Text([?place.kind ?? place.category, ?areaOf(place.address)].join(' · '),
                       maxLines: 1, overflow: TextOverflow.ellipsis, style: Type.small),
-                  if (ratingText(place) case final r?) Text(r, style: Type.small.copyWith(color: Tone.body)),
                 ]),
               ),
               if (trailing != null) ...[

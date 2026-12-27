@@ -109,12 +109,11 @@ class PlaceStore extends ChangeNotifier {
         for (final p in incoming.toList().reversed) {
           final at = next.indexWhere((x) => x.id == p.id);
           if (at < 0) {
-            next.insert(0, p.copyWith(savedAt: now, infoAt: now, listName: () => listName));
+            next.insert(0, p.copyWith(savedAt: now, listName: () => listName));
           } else {
             final old = next[at];
             next[at] = p.copyWith(
               savedAt: old.savedAt,
-              infoAt: now,
               visited: old.visited,
               listName: () => listName ?? old.listName,
             );
@@ -125,17 +124,6 @@ class PlaceStore extends ChangeNotifier {
 
   Future<void> setVisited(String id, bool visited) => _edit(() {
         _places = [for (final p in _places) p.id == id ? p.copyWith(visited: visited) : p];
-      });
-
-  static const _infoLife = Duration(days: 7);
-
-  /// 별점·메뉴를 받은 지 오래됐거나, 메뉴 사진이 생기기 전에 저장한 가게인가.
-  bool stale(Place p) =>
-      p.placeId != null && (p.infoAt == null || _now().difference(p.infoAt!) > _infoLife);
-
-  /// 별점·전화·메뉴만 새것으로 바꾼다.
-  Future<void> refresh(String id, Place info) => _edit(() {
-        _places = [for (final p in _places) p.id == id ? p.copyWith(info: info, infoAt: _now()) : p];
       });
 
   Future<void> remove(String id) =>

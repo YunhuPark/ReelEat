@@ -14,38 +14,23 @@ class DemoReelApi implements ReelApi {
     'caption': '캡션에서 가게 찾기',
     'frames': '영상 장면에서 간판 읽기',
     'match': '네이버 지도에서 위치 맞추기',
-    'details': '메뉴·별점 정리',
   };
 
   static const samplePlaces = [
-    Place(
-      name: '가나돈카츠 연남점', category: '일식', address: '서울 마포구 연남동 (예시)',
-      lat: 37.5627, lng: 126.9255, placeId: 'demo-1', rating: 4.5, reviewCount: 812,
-      kind: '돈가스', phone: '02-000-0000',
-      menu: [
-        MenuItem('로스카츠', price: '12,000원', note: '두툼한 등심', signature: true),
-        MenuItem('히레카츠', price: '13,000원'),
-        MenuItem('모둠카츠', price: '16,000원', sizes: [(label: '소', price: '16,000원'), (label: '대', price: '29,000원')]),
-      ],
-    ),
-    Place(
-      name: '다라마베이커리', category: '카페/디저트', address: '서울 성동구 성수동 (예시)',
-      lat: 37.5446, lng: 127.0557, placeId: 'demo-2', rating: 4.6, reviewCount: 1203,
-      menu: [MenuItem('소금빵', price: '3,500원', signature: true), MenuItem('크림치즈 바게트', price: '6,800원')],
-    ),
-    Place(
-      name: '바사식당 연남점', category: '한식', address: '서울 마포구 연남동 (예시)',
-      lat: 37.5640, lng: 126.9231, placeId: 'demo-3', rating: 4.3, reviewCount: 356,
-      menu: [MenuItem('김치찌개', price: '9,000원')],
-      match: PlaceMatch(level: MatchLevel.unsure, reason: 'branches', name: '바사식당', area: '마포', candidates: _branches),
-    ),
+    Place(name: '가나돈카츠 연남점', category: '일식', kind: '돈가스', address: '서울 마포구 연남동 (예시)',
+        lat: 37.5627, lng: 126.9255),
+    Place(name: '다라마베이커리', category: '카페/디저트', address: '서울 성동구 성수동 (예시)',
+        lat: 37.5446, lng: 127.0557),
+    Place(name: '바사식당 연남점', category: '한식', address: '서울 마포구 연남동 (예시)',
+        lat: 37.5640, lng: 126.9231,
+        match: PlaceMatch(level: MatchLevel.unsure, reason: 'branches', name: '바사식당', area: '마포', candidates: _branches)),
     Place(name: '아자떡볶이', category: '분식', address: '망원동',
         match: PlaceMatch(level: MatchLevel.none, reason: 'not_found', name: '아자떡볶이', area: '망원동')),
   ];
 
   static const _branches = [
     Candidate(Place(name: '바사식당 연남점', category: '한식', address: '서울 마포구 연남동 (예시)',
-        lat: 37.5640, lng: 126.9231, placeId: 'demo-3'), inArea: true),
+        lat: 37.5640, lng: 126.9231), inArea: true),
     Candidate(Place(name: '바사식당 홍대점', category: '한식', address: '서울 마포구 서교동 (예시)',
         lat: 37.5536, lng: 126.9216), inArea: true),
     Candidate(Place(name: '바사식당 본점', category: '한식', address: '서울 종로구 익선동 (예시)',
@@ -70,7 +55,7 @@ class DemoReelApi implements ReelApi {
       throw const ApiError('job_not_found', '분석 작업을 찾을 수 없어요. 처음부터 다시 시도해주세요.');
     }
     final none = url.contains('none'), down = url.contains('down');
-    final path = none ? ['fetch', 'caption', 'frames'] : ['fetch', 'caption', 'match', 'details'];
+    final path = none ? ['fetch', 'caption', 'frames'] : ['fetch', 'caption', 'match'];
     final at = DateTime.now().difference(began).inMilliseconds ~/ step.inMilliseconds;
     final failed = (down && at >= 1) || (none && at >= path.length);
     final done = !failed && at >= path.length;
@@ -101,15 +86,6 @@ class DemoReelApi implements ReelApi {
   }
 
   static Place _from(Place p, String url) => p.inReel(Place(name: '', reelUrl: url), match: p.match);
-
-  @override
-  Future<Place> details(Place candidate) async {
-    await Future<void>.delayed(step);
-    return Place.fromJson({
-      ...candidate.toJson(),
-      'placeId': 'demo-${candidate.name}', 'rating': 4.1, 'reviewCount': 128, 'menu': ['된장찌개 9,000원'],
-    })!;
-  }
 
   @override
   Future<List<Place>> lookup(String name, {LatLng? at, String? reelUrl}) async {

@@ -84,8 +84,9 @@ void main() {
     expect(app.store.pending, isEmpty);
 
     await tapText(t, '가나국수');
-    expect(find.text('네이버지도에서 보기'), findsOneWidget);
-    expect(find.text('9,000원'), findsOneWidget);
+    expect(find.text('네이버지도에서 위치·메뉴 보기'), findsOneWidget);
+    expect(find.text('서울 마포구'), findsOneWidget);
+    expect(find.text('주소 복사'), findsOneWidget);
     await tapText(t, '가봤나요?');
     expect(find.text('가봤어요'), findsOneWidget);
     expect(app.store.places.single.visited, isTrue);
@@ -122,12 +123,11 @@ void main() {
   });
 
   testWidgets('지점이 여럿이면 확인을 받고, 고른 지점을 저장한다', (t) async {
-    const full = Place(name: '사아돈카츠 홍대점', address: '서울 마포구 서교동', lat: 37.55, lng: 126.92, placeId: '32', menu: [MenuItem('우동', price: '8,000원')]);
-    final api = FakeApi(starts: [done('a', [branches])], detail: [full]);
+    final api = FakeApi(starts: [done('a', [branches])]);
     final app = await open(t, api: api);
     await submitLink(t, reel);
     expect(find.text('사아돈카츠'), findsOneWidget); // 지점 이름을 단정하지 않는다
-    expect(find.textContaining('12,000원'), findsNothing);
+    expect(find.textContaining('연남동'), findsNothing);
     expect(find.text('저장할 곳을 골라주세요'), findsOneWidget);
 
     await tapText(t, '사아돈카츠');
@@ -140,30 +140,15 @@ void main() {
     await tapText(t, '사아돈카츠');
     await tapText(t, '사아돈카츠 홍대점');
     await tapText(t, '이 가게로 고르기');
-    expect(api.asked.single.name, '사아돈카츠 홍대점');
-    expect(find.textContaining('우동 8,000원'), findsOneWidget);
+    expect(find.text('사아돈카츠 홍대점'), findsOneWidget);
+    expect(find.textContaining('서교동'), findsOneWidget);
 
     await tapText(t, '다른 지점으로 바꾸기'); // 마음이 바뀌어도 다시 고를 수 있다
     await tapText(t, '사아돈카츠 연남점');
     await t.pageBack();
     await settle(t);
     await tapText(t, '1곳 저장하기');
-    expect((app.store.places.single.id, app.store.places.single.reelUrl), ('n:32', branches.reelUrl));
-  });
-
-  testWidgets('첫 후보는 다시 묻지 않고, 상세를 못 받아도 고를 수 있다', (t) async {
-    final api = FakeApi(starts: [done('a', [branches])], detail: [ApiError.network]);
-    final app = await open(t, api: api);
-    await submitLink(t, reel);
-    await tapText(t, '사아돈카츠');
-    await tapText(t, '이 가게로 고르기');
-    expect(api.asked, isEmpty);
-    expect(find.textContaining('로스카츠 12,000원'), findsOneWidget);
-    await tapText(t, '다른 지점으로 바꾸기');
-    await tapText(t, '사아돈카츠 홍대점');
-    await tapText(t, '이 가게로 고르기');
-    await tapText(t, '1곳 저장하기');
-    expect(app.store.places.single.name, '사아돈카츠 홍대점');
+    expect((app.store.places.single.id, app.store.places.single.reelUrl), (hongdae.id, branches.reelUrl));
   });
 
   testWidgets('지도에 없으면 이름으로 직접 찾아 바꾼다', (t) async {
@@ -215,34 +200,6 @@ void main() {
     expect(find.text('가나국수'), findsOneWidget);
   });
 
-  testWidgets('예전에 저장한 가게는 열 때 메뉴를 새로 받는다', (t) async {
-    const fresh = Place(name: '가나국수', placeId: '1', phone: '02-1', menu: [
-      MenuItem('물국수', price: '8,000원', signature: true),
-      MenuItem('모둠', price: '1원', sizes: [(label: '소', price: '10,000원'), (label: '대', price: '20,000원')]),
-      MenuItem('셋'), MenuItem('넷'), MenuItem('다섯'),
-    ]);
-    final api = FakeApi(detail: [fresh]);
-    final kv = MemoryKeyValue()
-      ..values[PlaceStore.placesKey] = '[{"name":"가나국수","placeId":"1","menu":["비빔국수"],"visited":true}]';
-    final app = await open(t, api: api, stored: kv);
-    await tapText(t, '가나국수');
-    expect(find.text('물국수'), findsOneWidget);
-    expect(find.text('대표'), findsOneWidget);
-    expect(find.text('대 20,000원'), findsOneWidget);
-    expect(find.text('전화'), findsOneWidget);
-    expect(find.text('다섯'), findsNothing);
-    await t.drag(find.byType(CustomScrollView), const Offset(0, -500));
-    await settle(t);
-    await t.tap(find.text('메뉴 1개 더 보기'));
-    await settle(t);
-    expect(find.text('다섯'), findsOneWidget);
-    expect((app.store.places.single.visited, api.asked.length), (true, 1));
-    await t.tap(find.byTooltip('뒤로'));
-    await settle(t);
-    await tapText(t, '가나국수');
-    expect(api.asked, hasLength(1)); // 방금 받았으면 다시 묻지 않는다
-  });
-
   testWidgets('복사한 릴스를 권하고, 거절하면 다시 묻지 않는다', (t) async {
     final app = await open(t, api: FakeApi(), device: const FakeDevice(clip: reel, here: (lat: 37.5, lng: 126.9)), saved: [noodle]);
     expect(find.text('복사한 릴스 링크가 있어요'), findsOneWidget);
@@ -286,6 +243,6 @@ void main() {
     await tapText(t, '1곳 저장하기');
     await tapText(t, '저장함');
     await tapText(t, '다라빵집');
-    expect(find.text('네이버지도에서 보기'), findsOneWidget);
+    expect(find.text('네이버지도에서 위치·메뉴 보기'), findsOneWidget);
   });
 }

@@ -1,4 +1,6 @@
 import importlib
+import re
+from pathlib import Path
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -14,7 +16,6 @@ def _client():
 def test_debug_routes_disabled_by_default():
     paths = {getattr(route, "path", "") for route in main.app.routes}
     assert "/debug_search" not in paths
-    assert "/debug_menu/{place_id}" not in paths
     response = _client().post("/debug_search", json={"name": "x"})
     assert response.status_code == 404
 
@@ -36,7 +37,7 @@ def test_api_token_required_when_configured(monkeypatch):
     assert client.post(
         "/analyze", json=body, headers={"X-API-Token": "wrong"}).status_code == 401
     assert client.post(
-        "/review_summary", json={"name": "x"}).status_code == 401
+        "/places/lookup", json={"name": "x"}).status_code == 401
 
 
 def test_rate_limit_per_ip(monkeypatch):
@@ -72,3 +73,9 @@ def test_privacy_page_is_public(monkeypatch):
     response = TestClient(main.app).get("/privacy")
     assert response.status_code == 200
     assert "개인정보처리방침" in response.text
+
+
+def test_naver_is_only_asked_through_the_official_api():
+    """네이버 지도·플레이스·검색 페이지를 읽지 않는다. (store/README.md 의 출시 조건)"""
+    source = Path(main.__file__).read_text(encoding="utf-8")
+    assert set(re.findall(r"https?://([\w.-]*(?:naver|pstatic)[\w.-]*)", source)) == {"openapi.naver.com"}

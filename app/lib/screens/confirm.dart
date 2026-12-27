@@ -33,11 +33,7 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
   late String? _picked = _candidates.isEmpty ? null : _candidates.first.place.id;
   late bool _searching = _candidates.isEmpty;
 
-  /// 메뉴·별점까지 이미 아는 가게. 고르면 서버에 다시 묻지 않는다.
-  late final Map<String, Place> _known = {widget.place.id: widget.place};
-
   bool _lookingUp = false;
-  bool _confirming = false;
   String? _lookupError;
 
   static List<Candidate> _options(Place p) {
@@ -88,26 +84,15 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
       if (failure != null) return;
       final place = found.first;
       final options = _options(place);
-      _known[place.id] = place;
       _candidates = options.isEmpty ? [Candidate(place)] : options;
       _picked = _candidates.first.place.id;
       _searching = false;
     });
   }
 
-  Future<void> _confirm() async {
+  void _confirm() {
     final picked = _candidates.firstWhere((c) => c.place.id == _picked).place;
-    setState(() => _confirming = true);
-    Place? full = _known[picked.id];
-    if (full == null) {
-      try {
-        full = await AppScope.of(context).api.details(picked);
-      } on ApiError {
-        full = null; // 메뉴·별점은 없어도 저장할 수 있다
-      }
-    }
-    if (!mounted) return;
-    Navigator.of(context).pop((full ?? picked).inReel(
+    Navigator.of(context).pop(picked.inReel(
       widget.place,
       match: PlaceMatch(
         level: MatchLevel.sure,
@@ -120,12 +105,10 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final busy = _lookingUp || _confirming;
+    final busy = _lookingUp;
     final readName = widget.place.match?.name ?? widget.place.name;
     final area = widget.place.match?.area;
-    return PopScope(
-      canPop: !_confirming,
-      child: Scaffold(
+    return Scaffold(
         backgroundColor: Tone.mist,
         appBar: AppBar(backgroundColor: Tone.mist, scrolledUnderElevation: 0),
         body: ListView(
@@ -207,11 +190,10 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
                   padding: const EdgeInsets.fromLTRB(20, 10, 20, 14),
                   child: FilledButton(
                     onPressed: busy ? null : _confirm,
-                    child: Text(_confirming ? '메뉴·별점 확인 중…' : '이 가게로 고르기'),
+                    child: const Text('이 가게로 고르기'),
                   ),
                 ),
               ),
-      ),
     );
   }
 }

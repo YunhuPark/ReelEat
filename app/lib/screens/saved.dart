@@ -92,7 +92,7 @@ class _SavedScreenState extends State<SavedScreen> {
                       sliver: SliverGrid.builder(
                         gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
                           maxCrossAxisExtent: 240,
-                          mainAxisSpacing: 12,
+                          mainAxisSpacing: 20,
                           crossAxisSpacing: 12,
                           childAspectRatio: 0.76,
                         ),

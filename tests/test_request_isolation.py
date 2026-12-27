@@ -30,7 +30,6 @@ def test_cached_extraction_resolves_branch_for_each_location(monkeypatch):
         "restaurants": [{"name": "chain", "location": "Korea", "menu": []}]})
     monkeypatch.setattr(main, "get_coordinates", lambda *a, **k: {
         "lat": k["user_lat"], "lng": k["user_lng"], "name": str(k["user_lat"])})
-    monkeypatch.setattr(main, "get_naver_place_id_by_search", lambda *a, **k: None)
     url = "https://www.instagram.com/reel/test123/"
     busan = main.analyze_reel(main.AnalysisRequest(url=url, user_lat=35, user_lng=129))
     seoul = main.analyze_reel(main.AnalysisRequest(url=url, user_lat=37, user_lng=127))

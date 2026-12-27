@@ -22,22 +22,16 @@ def test_lookup_returns_same_item_shape_as_analyze(monkeypatch):
     def coordinates(location, name=None, user_lat=None, user_lng=None):
         seen.update(location=location, name=name, user_lat=user_lat, user_lng=user_lng)
         return {"lat": 37.5, "lng": 126.9, "name": "가나돈카츠 연남점", "category": "일식",
-                "full_address": "서울 마포구", "place_id": None}
+                "full_address": "서울 마포구"}
     monkeypatch.setattr(main, "get_coordinates", coordinates)
-    monkeypatch.setattr(main, "get_naver_place_id_by_search", lambda *a, **k: "77")
-    monkeypatch.setattr(main, "get_naver_place_page", lambda pid: {"rating": 4.5, "review_count": 9, "phone": "02-000-0000",
-                        "menu_items": [{"name": "로스카츠", "price": "12,000원"}]})
     body = TestClient(main.app).post("/places/lookup", json={
         "name": " 가나돈카츠 ", "location": "연남", "user_lat": 37.56, "user_lng": 126.92}).json()
     assert seen == {"location": "연남", "name": "가나돈카츠", "user_lat": 37.56, "user_lng": 126.92}
     assert body["success"] is True
     item = body["restaurants"][0]
-    assert item["data"] == {"name": "가나돈카츠 연남점", "location": "연남",
-                            "menu": ["로스카츠 12,000원"], "category": "일식",
-                            "menu_items": [{"name": "로스카츠", "price": "12,000원"}]}
-    assert item["coordinates"]["place_id"] == "77"
-    assert item["coordinates"]["rating"] == 4.5
-    assert item["coordinates"]["phone"] == "02-000-0000"
+    assert item["data"] == {"name": "가나돈카츠 연남점", "location": "연남", "menu": [], "category": "일식"}
+    assert item["coordinates"] == {"lat": 37.5, "lng": 126.9, "name": "가나돈카츠 연남점", "category": "일식",
+                                   "full_address": "서울 마포구"}
 
 
 def test_lookup_miss_has_its_own_code(monkeypatch):

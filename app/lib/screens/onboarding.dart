@@ -45,7 +45,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                       for (final (i, step) in const [
                         '릴스에서 공유 버튼을 눌러요',
                         '앱 목록에서 ReelEat을 골라요',
-                        '가게·메뉴·위치가 저장돼요',
+                        '가게와 위치가 저장돼요',
                       ].indexed)
                         Padding(
                           padding: const EdgeInsets.only(bottom: 12),
