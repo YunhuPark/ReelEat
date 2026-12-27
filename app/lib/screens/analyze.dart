@@ -220,7 +220,6 @@ class _RunningBody extends StatelessWidget {
     JobStage('fetch', '릴스 불러오기', StageState.active),
     JobStage('caption', '캡션에서 가게 찾기', StageState.pending),
     JobStage('match', '네이버 지도에서 위치 맞추기', StageState.pending),
-    JobStage('details', '메뉴·별점 정리', StageState.pending),
   ];
 
   @override

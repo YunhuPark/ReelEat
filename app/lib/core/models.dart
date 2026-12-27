@@ -68,13 +68,10 @@ class Place {
   const Place({
     required this.name,
     this.category,
+    this.kind,
     this.address,
     this.lat,
     this.lng,
-    this.placeId,
-    this.rating,
-    this.reviewCount,
-    this.menu = const [],
     this.reelUrl,
     this.thumbnailUrl,
     this.savedAt,
@@ -85,13 +82,12 @@ class Place {
 
   final String name;
   final String? category;
+
+  /// 지도에 적힌 자세한 업종. "생선회", "냉면" 같은 것.
+  final String? kind;
   final String? address;
   final double? lat;
   final double? lng;
-  final String? placeId;
-  final double? rating;
-  final int? reviewCount;
-  final List<String> menu;
   final String? reelUrl;
   final String? thumbnailUrl;
   final DateTime? savedAt;
@@ -105,8 +101,8 @@ class Place {
 
   bool get needsCheck => match?.level == MatchLevel.unsure;
 
-  /// 같은 가게인지 가르는 값. 네이버 장소 번호가 없으면 이름과 주소로 본다.
-  String get id => placeId != null ? 'n:$placeId' : 't:$name|${address ?? ''}';
+  /// 같은 가게인지 가르는 값. 이름과 주소가 같으면 같은 곳이다.
+  String get id => '$name|${address ?? ''}';
 
   bool get located => lat != null && lng != null;
 
@@ -126,17 +122,10 @@ class Place {
     return Place(
       name: name,
       category: _text(data['category']) ?? _text(at['category']),
+      kind: found ? _text(_text(at['naver_category'])?.split('>').last) : null,
       address: (found ? _text(at['full_address']) : null) ?? _text(data['location']),
       lat: located ? lat : null,
       lng: located ? lng : null,
-      placeId: _text(at['place_id']?.toString()),
-      rating: _double(at['rating']),
-      reviewCount: _int(at['review_count']),
-      menu: [
-        if (data['menu'] is List)
-          for (final m in data['menu'] as List)
-            if (_text(m) != null) _text(m)!,
-      ],
       reelUrl: reelUrl,
       thumbnailUrl: thumbnailUrl,
       match: match,
@@ -147,13 +136,10 @@ class Place {
   Place inReel(Place source, {PlaceMatch? match}) => Place(
         name: name,
         category: category ?? source.category,
+        kind: kind,
         address: address,
         lat: lat,
         lng: lng,
-        placeId: placeId,
-        rating: rating,
-        reviewCount: reviewCount,
-        menu: menu,
         reelUrl: source.reelUrl,
         thumbnailUrl: source.thumbnailUrl,
         match: match,
@@ -164,17 +150,10 @@ class Place {
     return Place(
       name: _text(json['name'])!,
       category: _text(json['category']),
+      kind: _text(json['kind']),
       address: _text(json['address']),
       lat: _double(json['lat']),
       lng: _double(json['lng']),
-      placeId: _text(json['placeId']),
-      rating: _double(json['rating']),
-      reviewCount: _int(json['reviewCount']),
-      menu: [
-        if (json['menu'] is List)
-          for (final m in json['menu'] as List)
-            if (m is String) m,
-      ],
       reelUrl: _text(json['reelUrl']),
       thumbnailUrl: _text(json['thumbnailUrl']),
       savedAt: DateTime.tryParse(_text(json['savedAt']) ?? ''),
@@ -186,13 +165,10 @@ class Place {
   Map<String, Object?> toJson() => {
         'name': name,
         'category': category,
+        'kind': kind,
         'address': address,
         'lat': lat,
         'lng': lng,
-        'placeId': placeId,
-        'rating': rating,
-        'reviewCount': reviewCount,
-        'menu': menu,
         'reelUrl': reelUrl,
         'thumbnailUrl': thumbnailUrl,
         'savedAt': savedAt?.toIso8601String(),
@@ -203,13 +179,10 @@ class Place {
   Place copyWith({DateTime? savedAt, bool? visited, String? Function()? listName}) => Place(
         name: name,
         category: category,
+        kind: kind,
         address: address,
         lat: lat,
         lng: lng,
-        placeId: placeId,
-        rating: rating,
-        reviewCount: reviewCount,
-        menu: menu,
         reelUrl: reelUrl,
         thumbnailUrl: thumbnailUrl,
         savedAt: savedAt ?? this.savedAt,

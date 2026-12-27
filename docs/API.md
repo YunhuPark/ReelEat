@@ -20,12 +20,15 @@
     {
       "data": { "name": "가나돈카츠 연남점", "location": "연남동", "menu": ["로스카츠 12,000원"], "category": "일식" },
       "coordinates": { "name": "가나돈카츠 연남점", "full_address": "서울특별시 마포구 …", "lat": 37.56, "lng": 126.92,
-                       "place_id": "12345678", "rating": 4.5, "review_count": 812 },
+                       "category": "일식", "naver_category": "일식>돈가스", "link": "https://…" },
       "match": { "confidence": "high", "reason": null, "candidates": [] }
     }
   ]
 }
 ```
+
+- `data.menu` 는 릴스 글이나 화면에 적힌 메뉴입니다. 지금 앱은 쓰지 않습니다.
+- `coordinates` 는 네이버 지역 검색 API 의 결과입니다. 메뉴·가격·별점·전화번호는 주지 않습니다. 네이버 페이지를 읽지 않기 위해서입니다.
 
 ## 매칭 정보 (`restaurants[].match`)
 찾은 가게를 얼마나 믿을 수 있는지와 다른 후보를 함께 돌려줍니다. 분석·작업·`/places/lookup` 응답이 모두 같습니다.
@@ -37,7 +40,7 @@
   "query": { "name": "가나돈카츠", "location": "마포구" },
   "candidates": [
     { "name": "가나돈카츠 연남점", "full_address": "서울특별시 마포구 …", "lat": 37.56, "lng": 126.92,
-      "place_id": "12345678", "category": "일식", "location_match": true }
+      "category": "일식", "location_match": true }
   ]
 }
 ```
@@ -70,8 +73,7 @@
     { "key": "fetch",   "label": "릴스 불러오기",            "state": "done" },
     { "key": "caption", "label": "캡션에서 가게 찾기",        "state": "done" },
     { "key": "frames",  "label": "영상 장면에서 간판 읽기",   "state": "skipped" },
-    { "key": "match",   "label": "네이버 지도에서 위치 맞추기", "state": "active" },
-    { "key": "details", "label": "메뉴·별점 정리",           "state": "pending" }
+    { "key": "match",   "label": "네이버 지도에서 위치 맞추기", "state": "active" }
   ],
   "found": 3,
   "result": null,
@@ -87,14 +89,6 @@
 - 동기 `/analyze` 와 분석 슬롯 3개를 나눠 씁니다. 대기·실행 중인 작업이 `MAX_PENDING_JOBS`(기본 20)개를 넘으면 `server_busy`.
 - 작업 생성은 `/analyze` 와 같은 레이트리밋을 받고, 조회는 토큰만 확인합니다(폴링이 한도를 넘지 않게).
 
-## `POST /review_summary`
-네이버 블로그 리뷰 AI 요약
-
-**Request**
-```json
-{ "place_id": "12345678", "name": "태연반점" }
-```
-
 ## `POST /places/lookup`
 릴스에서 가게를 못 찾았을 때 사용자가 적은 이름으로 네이버 지도에서 찾습니다. AI 는 쓰지 않습니다.
 
@@ -105,9 +99,6 @@
 
 응답의 `restaurants` 항목은 분석 결과와 같은 모양이고, 없으면 `place_not_found` 입니다.
 `"가나돈카츠 연남"`, `"연남 가나돈카츠"` 처럼 동네를 붙여 적어 통째로 안 나오면, 끝이나 앞 단어를 지역으로 보고 다시 찾습니다.
-
-## `POST /places/details`
-사용자가 고른 후보의 메뉴·별점을 채웁니다. `match.candidates` 항목을 그대로 보내면 됩니다. 응답은 `/places/lookup` 과 같은 모양입니다.
 
 ## `GET /privacy`
 개인정보처리방침 페이지. 토큰 없이 열립니다. 서버가 다루는 정보가 바뀌면 `main.py` 의 `PRIVACY_HTML` 도 고칩니다.
@@ -132,7 +123,6 @@
 | `source_unavailable` | 200 | 예 | – | 릴스를 불러오지 못함 (대개 Instagram 쿠키 만료) |
 | `not_found` | 200 | 아니오 | – | 캡션·영상 장면 모두에서 가게를 못 찾음 |
 | `place_not_found` | 200 | 아니오 | – | 직접 적은 이름으로도 가게를 못 찾음 |
-| `reviews_not_found` | 200 | 아니오 | – | 리뷰 요약에 쓸 후기가 없음 |
 | `ai_unavailable` | 200 | 예 | 30–60 | Gemini 과부하·연결 실패 |
 | `service_unavailable` | 200 | 아니오 | – | Gemini 키 누락·거부 등 서버 설정 문제 |
 | `job_not_found` | 404 | 아니오 | – | 없는 작업 id, 만료됐거나 서버 재시작으로 사라짐 |
@@ -141,6 +131,6 @@
 `success: false` 응답이 HTTP 200으로 오는 것은 기존 앱과의 호환을 위해서입니다. 문구는 `main.py` 의 `ERROR_CODES` 한 곳에서 관리합니다.
 
 ## 인증·레이트리밋
-`/analyze`, `POST /analyze/jobs`, `/places/lookup`, `/places/details`, `/review_summary` 는 기본값으로 IP당 분당 20회, 서버 전체 분당 120회로 제한됩니다(429 + `Retry-After`).
+`/analyze`, `POST /analyze/jobs`, `/places/lookup` 은 기본값으로 IP당 분당 20회, 서버 전체 분당 120회로 제한됩니다(429 + `Retry-After`).
 `API_TOKEN` 을 설정하면 이 엔드포인트들과 `GET /analyze/jobs/{job_id}`, `/debug_*` 는 `X-API-Token` 헤더가 필요합니다.
-디버그 라우트(`/debug_search`, `/debug_menu/{place_id}`)는 `ENABLE_DEBUG_ROUTES=1` 일 때만 등록됩니다.
+디버그 라우트(`/debug_search`)는 `ENABLE_DEBUG_ROUTES=1` 일 때만 등록됩니다.

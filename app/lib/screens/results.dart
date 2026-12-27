@@ -170,12 +170,9 @@ class _ResultCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final match = place.match;
     final check = place.needsCheck;
-    // 아직 어느 지점인지 모르면 한 지점의 주소·메뉴를 사실처럼 보여 주지 않는다.
+    // 아직 어느 지점인지 모르면 한 지점의 주소를 사실처럼 보여 주지 않는다.
     final name = check ? match?.name ?? place.name : place.name;
     final meta = check ? [?place.category, '위치 확인 필요'].join(' · ') : placeMeta(place, km: km);
-    final facts = check
-        ? ''
-        : [?ratingText(place), if (place.menu.isNotEmpty) place.menu.first].join(' · ');
     return Semantics(
       checked: check ? null : picked,
       button: check ? true : null,
@@ -202,7 +199,6 @@ class _ResultCard extends StatelessWidget {
                   Text(name, style: Type.name),
                   const SizedBox(height: 2),
                   Text(meta, style: Type.small),
-                  if (facts.isNotEmpty) Text(facts, style: Type.small.copyWith(color: Tone.body)),
                   if (check)
                     Padding(
                       padding: const EdgeInsets.only(top: 8),

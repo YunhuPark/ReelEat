@@ -27,10 +27,7 @@ def _isolate(monkeypatch):
         raise AssertionError("테스트에서 외부로 요청하면 안 된다")
     monkeypatch.setattr(main.requests, "get", no_network)
     monkeypatch.setattr(main, "get_city_from_gps", lambda lat, lng: None)
-    monkeypatch.setattr(main, "get_naver_place_id_by_search", lambda *a, **k: None)
     monkeypatch.setattr(main, "nominatim_search", lambda q: None)
-    monkeypatch.setattr(main, "get_naver_place_rating", lambda pid: {"rating": 4.5, "review_count": 9})
-    monkeypatch.setattr(main, "get_naver_place_menu", lambda pid: ["로스카츠 12,000원"])
     monkeypatch.setattr(main, "API_TOKEN", "")
     monkeypatch.setattr(main, "RATE_LIMIT_PER_MINUTE", 1000)
     main._rate_buckets.clear()
@@ -129,26 +126,6 @@ def test_lookup_reads_trailing_word_as_area(search):
     assert entry["data"]["name"] == "가나국수"
     assert entry["match"]["query"] == {"name": "가나국수", "location": "연남"}
     assert "match" not in entry["coordinates"]
-
-
-def test_details_accepts_a_candidate_as_is(search, monkeypatch):
-    search({"가나돈카츠": [YEONNAM, HONGDAE]})
-    client = TestClient(main.app)
-    second = client.post("/places/lookup", json={"name": "가나돈카츠"}).json()["restaurants"][0]["match"]["candidates"][1]
-    monkeypatch.setattr(main, "get_naver_place_id_by_search", lambda *a, **k: "7777777")
-    entry = client.post("/places/details", json=second).json()["restaurants"][0]
-    assert entry["data"]["name"] == "가나돈카츠 홍대점"
-    assert entry["data"]["menu"] == ["로스카츠 12,000원"]
-    assert (entry["coordinates"]["place_id"], entry["coordinates"]["rating"]) == ("7777777", 4.5)
-    assert entry["match"]["confidence"] == "high"
-
-
-def test_details_validates_and_is_guarded(monkeypatch):
-    client = TestClient(main.app)
-    bad = client.post("/places/details", json={"name": "x", "place_id": "../admin"})
-    assert bad.status_code == 422 and bad.json()["code"] == "invalid_request"
-    monkeypatch.setattr(main, "API_TOKEN", "t")
-    assert client.post("/places/details", json={"name": "x"}).status_code == 401
 
 
 @pytest.mark.parametrize("raw, city", [("서울특별시", "서울"), ("부산광역시", "부산"), ("포천시", "포천"), ("양평군", "양평")])

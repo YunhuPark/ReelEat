@@ -121,12 +121,6 @@ def test_bad_request_body_is_invalid_request():
     _assert_error(response.json(), "invalid_request")
 
 
-def test_reviews_not_found(monkeypatch):
-    monkeypatch.setattr(main, "fetch_blog_review_snippets", lambda *a, **k: [])
-    body = _client().post("/review_summary", json={"name": "x"}).json()
-    _assert_error(body, "reviews_not_found")
-
-
 def test_unhandled_exception_is_internal_error(monkeypatch):
     def boom(url):
         raise RuntimeError("secret detail")

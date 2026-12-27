@@ -167,8 +167,16 @@ class _HomeScreenState extends State<HomeScreen> {
                 else if (near.isEmpty)
                   const Text('위치를 아는 가게를 저장하면 가까운 순으로 보여드려요.', style: Type.small)
                 else
-                  for (final (p, km) in near.take(5))
-                    PlaceRow(p, trailing: kmLabel(km), onTap: () => _open(p, 'near')),
+                  DecoratedBox(
+                    decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(18)),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                      child: Column(children: [
+                        for (final (p, km) in near.take(5))
+                          PlaceRow(p, trailing: kmLabel(km), onTap: () => _open(p, 'near')),
+                      ]),
+                    ),
+                  ),
               ],
               const SizedBox(height: 28),
               const PrivacyLink(),
@@ -256,6 +264,7 @@ class _LinkField extends StatelessWidget {
         autocorrect: false,
         onSubmitted: (_) => onSubmit(),
         decoration: InputDecoration(
+          fillColor: Colors.white,
           hintText: '릴스 링크 붙여넣기',
           errorText: error,
           prefixIcon: const Icon(Icons.link, color: Tone.muted),
@@ -279,7 +288,7 @@ class _PendingRow extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
         padding: const EdgeInsets.only(bottom: 8),
         child: Material(
-          color: Tone.mist,
+          color: Colors.white,
           borderRadius: BorderRadius.circular(14),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
@@ -314,40 +323,31 @@ class _RecentStrip extends StatelessWidget {
   final void Function(Place place, String from) onOpen;
 
   @override
-  Widget build(BuildContext context) => SingleChildScrollView(
+  Widget build(BuildContext context) {
+    // 한 곳뿐이면 가득 채우고, 여럿이면 다음 카드가 살짝 보이게 한다.
+    final wide = MediaQuery.sizeOf(context).width - 40;
+    final width = places.length == 1 ? wide : wide * 0.62;
+    return SizedBox(
+      height: 280,
+      child: ListView.separated(
         scrollDirection: Axis.horizontal,
         clipBehavior: Clip.none,
-        child: Row(crossAxisAlignment: CrossAxisAlignment.start, spacing: 12, children: [
-          for (final p in places)
-            Semantics(
-              button: true,
-              child: TactilePressable(
-                onTap: () => onOpen(p, 'recent'),
-                child: SizedBox(
-                  width: 128,
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    HeroSurface(
-                      tag: 'recent-${p.id}',
-                      radius: 14,
-                      child: SizedBox(
-                        width: 128,
-                        height: 160,
-                        child: PlaceThumb(p, iconSize: 44),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: Type.name),
-                    Text(p.category ?? p.address ?? '',
-                        maxLines: 1, overflow: TextOverflow.ellipsis, style: Type.small),
-                  ]),
-                ),
-              ),
-            ),
-        ]),
-      );
+        itemCount: places.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 12),
+        itemBuilder: (_, i) => SizedBox(
+          width: width,
+          child: PlaceCard(
+            places[i],
+            heroTag: 'recent-${places[i].id}',
+            onTap: () => onOpen(places[i], 'recent'),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
-/// 목록 한 줄. 홈과 저장함이 같이 쓴다.
+/// 가까운 곳 목록의 한 줄.
 class PlaceRow extends StatelessWidget {
   const PlaceRow(this.place, {super.key, this.trailing, required this.onTap});
 
@@ -365,13 +365,14 @@ class PlaceRow extends StatelessWidget {
             child: Row(children: [
               ClipRRect(
                 borderRadius: BorderRadius.circular(12),
-                child: SizedBox.square(dimension: 56, child: PlaceThumb(place)),
+                child: SizedBox.square(dimension: 64, child: PlaceThumb(place)),
               ),
               const SizedBox(width: 14),
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text(place.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: Type.name),
-                  Text(placeMeta(place), maxLines: 1, overflow: TextOverflow.ellipsis, style: Type.small),
+                  Text([?place.kind ?? place.category, ?areaOf(place.address)].join(' · '),
+                      maxLines: 1, overflow: TextOverflow.ellipsis, style: Type.small),
                 ]),
               ),
               if (trailing != null) ...[

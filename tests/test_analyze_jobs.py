@@ -35,15 +35,13 @@ def _isolate(monkeypatch):
 
 def _stub_pipeline(monkeypatch, restaurants=None, caption="매장명: 태연반점"):
     restaurants = restaurants if restaurants is not None else [
-        {"name": "태연반점", "location": "포천", "menu": []}]
+        {"name": "태연반점", "location": "포천", "menu": ["짬짜면 13,000원"]}]
     monkeypatch.setattr(main, "get_reel_info", lambda url: (caption, None, "thumb"))
     monkeypatch.setattr(main, "analyze_text_with_gemini",
                         lambda *a, **k: {"restaurants": [dict(r) for r in restaurants]})
     monkeypatch.setattr(main, "extract_frames_from_video", lambda url: [])
     monkeypatch.setattr(main, "get_coordinates", lambda *a, **k: {
-        "lat": 37.9, "lng": 127.1, "name": "태연반점", "place_id": "123"})
-    monkeypatch.setattr(main, "get_naver_place_rating", lambda pid: {"rating": 4.4, "review_count": 10})
-    monkeypatch.setattr(main, "get_naver_place_menu", lambda pid: ["짬짜면 13,000원"])
+        "lat": 37.9, "lng": 127.1, "name": "태연반점"})
 
 
 def _states(view):
@@ -64,7 +62,7 @@ def test_create_returns_job_immediately_then_done(monkeypatch):
     assert view["error"] is None
     assert view["result"]["restaurants"][0]["data"]["menu"] == ["짬짜면 13,000원"]
     assert _states(view) == {"fetch": "done", "caption": "done", "frames": "skipped",
-                             "match": "done", "details": "done"}
+                             "match": "done"}
 
 
 def test_job_result_matches_sync_analyze(monkeypatch):
@@ -97,7 +95,7 @@ def test_failed_job_carries_error_code(monkeypatch):
     assert view["result"] is None
     assert view["error"]["code"] == "source_unavailable"
     assert _states(view)["fetch"] == "failed"
-    assert _states(view)["details"] == "skipped"
+    assert _states(view)["match"] == "skipped"
 
 
 def test_crashing_job_becomes_internal_error(monkeypatch):
@@ -167,7 +165,7 @@ def test_background_thread_reports_progress(monkeypatch):
     gate = threading.Event()
     def slow_coordinates(*a, **k):
         gate.wait(5)
-        return {"lat": 37.9, "lng": 127.1, "name": "태연반점", "place_id": "123"}
+        return {"lat": 37.9, "lng": 127.1, "name": "태연반점"}
     monkeypatch.setattr(main, "get_coordinates", slow_coordinates)
     monkeypatch.setattr(main, "_job_executor", main.ThreadPoolExecutor(max_workers=1))
     client = TestClient(main.app)

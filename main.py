@@ -66,7 +66,6 @@ ERROR_CODES: dict[str, tuple[str, bool, int | None]] = {
     "source_unavailable": ("지금은 이 릴스를 불러올 수 없어요. 잠시 후 다시 시도해주세요.", True, None),
     "not_found": ("릴스에서 가게 정보를 찾지 못했어요.", False, None),
     "place_not_found": ("그 이름의 가게를 찾지 못했어요. 동네 이름을 같이 적어보세요.", False, None),
-    "reviews_not_found": ("참고할 방문 후기를 찾지 못했어요.", False, None),
     "ai_unavailable": ("AI 분석 서버가 잠시 바빠요. 잠시 후 다시 시도해주세요.", True, 30),
     "service_unavailable": ("서비스 점검 중이에요. 잠시 후 다시 이용해주세요.", False, None),
     "job_not_found": ("분석 작업을 찾을 수 없어요. 처음부터 다시 시도해주세요.", False, None),
@@ -109,7 +108,7 @@ async def _unhandled_error_handler(request: Request, exc: Exception):
 # 디버그 라우트는 운영(기본)에서 비활성. 필요할 때만 ENABLE_DEBUG_ROUTES=1.
 ENABLE_DEBUG_ROUTES = os.environ.get("ENABLE_DEBUG_ROUTES") == "1"
 
-# API_TOKEN 을 설정하면 /analyze, /review_summary, /debug_* 는 X-API-Token 헤더가 필요.
+# API_TOKEN 을 설정하면 /analyze, /places/lookup, /debug_* 는 X-API-Token 헤더가 필요.
 API_TOKEN = os.environ.get("API_TOKEN", "")
 
 
@@ -121,7 +120,7 @@ def _env_int(name: str, default: int) -> int:
 
 
 # 비용이 발생하는 엔드포인트 (인증·레이트리밋 대상)
-PROTECTED_PATHS = {"/analyze", "/analyze/jobs", "/places/lookup", "/places/details", "/review_summary"}
+PROTECTED_PATHS = {"/analyze", "/analyze/jobs", "/places/lookup"}
 # 작업 조회는 토큰만 확인하고 레이트리밋은 걸지 않는다(1초 간격 폴링이 한도를 넘기므로).
 TOKEN_ONLY_PREFIXES = ("/debug", "/analyze/jobs/")
 RATE_LIMIT_PER_MINUTE = _env_int("RATE_LIMIT_PER_MINUTE", 20)          # IP당 분당 호출 수
@@ -219,11 +218,6 @@ class AnalysisRequest(BaseModel):
     user_lat: float | None = None
     user_lng: float | None = None
 
-class ReviewRequest(BaseModel):
-    name: str
-    address: str | None = None
-    place_id: str | None = None
-
 import math
 import base64
 import yt_dlp
@@ -258,12 +252,6 @@ def map_naver_category(raw: str) -> str | None:
         if key in raw:
             return val
     return None
-
-def extract_place_id(link: str) -> str | None:
-    if not link:
-        return None
-    match = re.search(r'/(?:place|restaurant|cafe|hotel|beauty|hospital)/(\d{7,15})', link)
-    return match.group(1) if match else None
 
 def _yt_dlp_attempts() -> list[dict]:
     attempts = []
@@ -658,7 +646,7 @@ def _location_hits(item: dict, tokens: list[str]) -> int:
 
 
 MAX_CANDIDATES = 5
-_CANDIDATE_KEYS = ("name", "full_address", "lat", "lng", "place_id", "category")
+_CANDIDATE_KEYS = ("name", "full_address", "lat", "lng", "category")
 
 
 def _match_info(reason: str | None = None, candidates: list | None = None) -> dict:
@@ -746,18 +734,14 @@ def _item_to_dict(item: dict) -> dict:
     matched_name = re.sub(r'<[^>]+>', '', item.get("title", ""))
     link = item.get("link", "")
     naver_cat_raw = item.get("category", "")
-    place_id = extract_place_id(link)
     category = map_naver_category(naver_cat_raw)
     return {
         "lat": lat, "lng": lng,
         "full_address": address,
         "name": matched_name,
         "link": link,
-        "place_id": place_id,
         "naver_category": naver_cat_raw,
         "category": category,
-        "rating": None,
-        "review_count": None,
     }
 
 
@@ -775,213 +759,11 @@ def nominatim_search(query: str) -> dict | None:
                 return {
                     "lat": float(data[0]["lat"]), "lng": float(data[0]["lon"]),
                     "full_address": data[0].get("display_name", query),
-                    "name": None, "link": None, "place_id": None,
+                    "name": None, "link": None,
                     "naver_category": None, "category": None,
-                    "rating": None, "review_count": None,
                 }
     except Exception as e:
         print(f"Nominatim error: {e}")
-    return None
-
-
-def get_place_details_by_id(place_id: str) -> dict | None:
-    """Place ID → 좌표·이름·주소 조회 (summary API 또는 모바일 홈 페이지)"""
-    hdrs = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        "Referer": "https://map.naver.com/",
-    }
-    # 1) summary API (x=경도, y=위도)
-    try:
-        res = requests.get(f"https://map.naver.com/v5/api/sites/summary/{place_id}",
-                           headers=hdrs, timeout=8)
-        if res.status_code == 200:
-            d = res.json()
-            lat = d.get("y") or d.get("lat")
-            lng = d.get("x") or d.get("lng")
-            if lat and lng:
-                name = d.get("name", "")
-                addr = d.get("roadAddress") or d.get("address", "")
-                cat_raw = d.get("category", "")
-                print(f"PlaceDetails from summary: {name} ({lat},{lng})")
-                return {
-                    "lat": float(lat), "lng": float(lng),
-                    "full_address": addr, "name": name,
-                    "place_id": place_id,
-                    "naver_category": cat_raw,
-                    "category": map_naver_category(cat_raw),
-                    "link": f"https://map.naver.com/v5/entry/place/{place_id}",
-                    "rating": None, "review_count": None,
-                }
-    except Exception as e:
-        print(f"PlaceDetails summary error: {e}")
-
-    # 2) 모바일 홈 페이지에서 좌표 파싱 (/restaurant/, /place/ 둘 다 시도)
-    for path in [f"restaurant/{place_id}", f"place/{place_id}"]:
-        try:
-            res = requests.get(
-                f"https://m.place.naver.com/{path}/home",
-                headers={"User-Agent": "Mozilla/5.0 (Linux; Android 13; SM-S908N) AppleWebKit/537.36"},
-                timeout=8)
-            if res.status_code != 200:
-                continue
-            res.encoding = 'utf-8'
-            # __APOLLO_STATE__에서 좌표 추출
-            apollo_idx = res.text.find('__APOLLO_STATE__')
-            if apollo_idx >= 0:
-                try:
-                    start = res.text.index('{', apollo_idx)
-                    depth = 0
-                    for ci, ch in enumerate(res.text[start:], start):
-                        if ch == '{': depth += 1
-                        elif ch == '}':
-                            depth -= 1
-                            if depth == 0: break
-                    apollo = json.loads(res.text[start:ci+1])
-                    detail = apollo.get(f"PlaceDetailBase:{place_id}", {})
-                    lat_s = detail.get("y") or detail.get("lat")
-                    lng_s = detail.get("x") or detail.get("lng")
-                    name_s = detail.get("name", "")
-                    addr_s = detail.get("roadAddress", "")
-                    cat_s = detail.get("category", "")
-                    if lat_s and lng_s:
-                        print(f"PlaceDetails from Apollo ({path}): {name_s}")
-                        return {
-                            "lat": float(lat_s), "lng": float(lng_s),
-                            "full_address": addr_s, "name": name_s,
-                            "place_id": place_id,
-                            "naver_category": cat_s,
-                            "category": map_naver_category(cat_s),
-                            "link": f"https://map.naver.com/v5/entry/place/{place_id}",
-                            "rating": None, "review_count": None,
-                        }
-                except Exception as ae:
-                    print(f"Apollo parse error: {ae}")
-            # 폴백: 정규식
-            lat_m = re.search(r'"(?:lat|y)"\s*:\s*"?(3[3-9]\.\d+)"?', res.text)
-            lng_m = re.search(r'"(?:lng|x)"\s*:\s*"?(12[6-9]\.\d+)"?', res.text)
-            name_m = re.search(r'"name"\s*:\s*"([^"]{1,60})"', res.text)
-            addr_m = re.search(r'"roadAddress"\s*:\s*"([^"]{1,100})"', res.text)
-            if lat_m and lng_m:
-                name_s = name_m.group(1) if name_m else ""
-                addr_s = addr_m.group(1) if addr_m else ""
-                print(f"PlaceDetails from regex ({path}): {name_s}")
-                return {
-                    "lat": float(lat_m.group(1)), "lng": float(lng_m.group(1)),
-                    "full_address": addr_s, "name": name_s,
-                    "place_id": place_id,
-                    "naver_category": "", "category": "",
-                    "link": f"https://map.naver.com/v5/entry/place/{place_id}",
-                    "rating": None, "review_count": None,
-                }
-        except Exception as e:
-            print(f"PlaceDetails mobile error ({path}): {e}")
-    return None
-
-
-def _shorten_address(address: str) -> str:
-    """주소에서 시/도 + 시/군/구만 추출 (검색 쿼리용)"""
-    if not address:
-        return ''
-    parts = address.split()
-    keep = []
-    for p in parts:
-        if re.search(r'[시도군구]$', p):
-            keep.append(p)
-        if len(keep) >= 2:
-            break
-    return ' '.join(keep)
-
-
-def get_naver_place_id_by_search(name: str, lat: float = None, lng: float = None,
-                                  address: str = None) -> str | None:
-    """모바일 Naver 검색(where=nexearch)으로 PlaceID 조회. 이름 유사도 검증 포함."""
-    short_addr = _shorten_address(address) if address else ''
-    query = f"{name} {short_addr}" if short_addr else name
-    name_ns = re.sub(r'[^가-힣a-zA-Z0-9]', '', name).lower()
-
-    try:
-        res = requests.get(
-            "https://search.naver.com/search.naver",
-            params={"query": query, "sm": "tab_hty.top", "where": "nexearch"},
-            headers={
-                "User-Agent": "Mozilla/5.0 (Linux; Android 13; SM-S908N) AppleWebKit/537.36 "
-                              "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
-                "Accept-Language": "ko-KR,ko;q=0.9",
-                "Referer": "https://www.naver.com/",
-            },
-            timeout=10
-        )
-        if res.status_code != 200:
-            print(f"NaverMobileSearch HTTP {res.status_code}")
-            return None
-        res.encoding = 'utf-8'
-        html = res.text
-
-        def _verify_and_return(pid: str, ctx: str) -> str | None:
-            """place_id 후보가 이름과 일치하면 반환, 아니면 None."""
-            # 1단계: HTML 컨텍스트에서 이름 추출 (빠른 체크)
-            pname_m = re.search(
-                r'<(?:span|a|strong|h[1-6]|p)[^>]*>\s*([가-힣][가-힣0-9\s·]{1,40})\s*</(?:span|a|strong|h[1-6]|p)>',
-                ctx[:500]
-            )
-            if pname_m:
-                pname = pname_m.group(1).strip()
-                pname_ns = re.sub(r'[^가-힣a-zA-Z0-9]', '', pname).lower()
-                if name_ns in pname_ns or _name_similarity(name_ns, pname_ns) >= 0.80:
-                    print(f"NaverMobileSearch: {pid} ({pname})")
-                    return pid
-                # 컨텍스트 이름이 짧거나 UI 텍스트이면 Apollo로 재확인
-                if len(pname_ns) >= 4:
-                    print(f"NaverMobileSearch: ctx mismatch {pid} ({pname}), trying Apollo")
-            # 2단계: Apollo 호출로 직접 확인 (이름 추출 실패 or 컨텍스트 불일치)
-            try:
-                r2 = requests.get(
-                    f"https://m.place.naver.com/restaurant/{pid}/home",
-                    headers={"User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36"},
-                    timeout=5
-                )
-                if r2.status_code == 200:
-                    r2.encoding = 'utf-8'
-                    a_idx = r2.text.find(f'"PlaceDetailBase:{pid}"')
-                    if a_idx >= 0:
-                        nm = re.search(r'"name"\s*:\s*"([^"]{1,60})"', r2.text[a_idx:a_idx+200])
-                        if nm:
-                            pname = nm.group(1)
-                            pname_ns = re.sub(r'[^가-힣a-zA-Z0-9]', '', pname).lower()
-                            if name_ns in pname_ns or _name_similarity(name_ns, pname_ns) >= 0.80:
-                                print(f"NaverMobileSearch (Apollo verify): {pid} ({pname})")
-                                return pid
-                            print(f"NaverMobileSearch: Apollo skip {pid} ({pname})")
-            except Exception:
-                pass
-            return None
-
-        # 방법 1: data-loc_plc-doc-id="ID" 패턴 (검색 결과 목록형)
-        segments = re.split(r'data-loc_plc-doc-id="(\d+)"', html)
-        if len(segments) > 1:
-            for i in range(1, len(segments), 2):
-                pid = segments[i]
-                ctx = segments[i + 1] if i + 1 < len(segments) else ""
-                result = _verify_and_return(pid, ctx)
-                if result:
-                    return result
-
-        # 방법 2: place.naver.com/restaurant(cafe 등)/ID 패턴 (단일 결과 패널형)
-        place_segs = re.split(r'place\.naver\.com/(?:restaurant|cafe|hotel|beauty|hospital|[a-z]+)/(\d{7,15})', html)
-        seen: set = set()
-        if len(place_segs) > 1:
-            for i in range(1, len(place_segs), 2):
-                pid = place_segs[i]
-                if pid in seen:
-                    continue
-                seen.add(pid)
-                ctx = place_segs[i + 1] if i + 1 < len(place_segs) else ""
-                result = _verify_and_return(pid, ctx)
-                if result:
-                    return result
-
-    except Exception as e:
-        print(f"NaverMobileSearch error: {e}")
     return None
 
 
@@ -993,389 +775,13 @@ def get_coordinates(address: str, name: str = None,
         if result:
             return result
 
-    # 2) Naver 검색 웹 스크래핑 → Place ID → 좌표
-    #    Local API에서 못 찾는 소규모 식당 대응
-    if name:
-        city = None
-        if user_lat and user_lng:
-            city = get_city_from_gps(user_lat, user_lng)
-        search_addr = address if (address and address != "null" and not is_vague_location(address)) else (city or "")
-        pid = get_naver_place_id_by_search(name, lat=user_lat, lng=user_lng, address=search_addr)
-        if pid:
-            details = get_place_details_by_id(pid)
-            if details:
-                print(f"Coordinates via web scrape: {details['name']}")
-                tokens = _location_tokens(address if address != "null" else None)
-                spot = {"title": details.get("name"), "address": details.get("full_address")}
-                elsewhere = bool(tokens) and _location_hits(spot, tokens) == 0
-                details["match"] = _match_info("other_area" if elsewhere else None)
-                return details
-
-    # 3) 주소 지오코딩 (이름 못 찾았을 때 위치만 반환)
+    # 2) 주소 지오코딩 (이름 못 찾았을 때 위치만 반환)
     if address and address != "null":
         area = nominatim_search(address)
         if area:
             area["match"] = _match_info("area_only")
         return area
     return None
-
-
-def get_naver_place_rating(place_id: str) -> dict:
-    if not place_id:
-        return {}
-    try:
-        res = requests.get(
-            f"https://map.naver.com/v5/api/sites/summary/{place_id}",
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                "Referer": "https://map.naver.com/",
-            },
-            timeout=8
-        )
-        if res.status_code == 200:
-            data = res.json()
-            visitor = data.get("visitorReview") or {}
-            rating = visitor.get("avgRating")
-            count = visitor.get("count")
-            rating_float = float(rating) if rating else None
-            if rating_float is not None and rating_float <= 0:
-                rating_float = None
-            if rating_float or count:
-                print(f"Rating from API: {rating_float} ({count} reviews)")
-                return {"rating": rating_float,
-                        "review_count": int(count) if count else None}
-    except Exception as e:
-        print(f"Naver Place API error: {e}")
-
-    try:
-        res = requests.get(
-            f"https://m.place.naver.com/place/{place_id}/home",
-            headers={"User-Agent": "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36"},
-            timeout=8
-        )
-        if res.status_code == 200:
-            res.encoding = 'utf-8'
-            text = res.text
-            # 별점: 0보다 큰 값만 채택
-            rating_match = re.search(r'"avgRating"\s*:\s*"?([\d.]+)"?', text)
-            count_match = re.search(r'"visitorReviewCount"\s*:\s*(\d+)', text)
-            if not count_match:
-                count_match = re.search(r'"totalCount"\s*:\s*(\d+)', text)
-            if not count_match:
-                count_match = re.search(r'"count"\s*:\s*(\d+)', text)
-            rating = float(rating_match.group(1)) if rating_match else None
-            if rating is not None and rating <= 0:
-                rating = None
-            count = int(count_match.group(1)) if count_match else None
-            if rating or count:
-                print(f"Rating scraped: {rating} ({count} reviews)")
-                return {"rating": rating, "review_count": count}
-    except Exception as e:
-        print(f"Naver Place scrape error: {e}")
-    return {}
-
-
-_MENU_SKIP = {"서비스", "무료", "기본제공", "기본찬", "무료제공", "서비스제공", "기본서비스"}
-
-def _is_real_menu(name: str) -> bool:
-    n = name.replace(" ", "")
-    return bool(n) and not any(kw in n for kw in _MENU_SKIP)
-
-def _clean_menu_name(name: str) -> str:
-    """[HIT], [강추], 강추! 등 마케팅 태그 제거"""
-    # 대괄호 태그 제거: [HIT], [불향가득], [대표] 등
-    name = re.sub(r'\[[^\]]{1,20}\]\s*', '', name)
-    # 끝의 감탄 태그 제거: 강추!, 추천!, BEST!, NEW! 등
-    name = re.sub(r'\s*(강추|추천|인기|BEST|NEW|신메뉴|대표|히트|HOT|스페셜|특선)!?\s*$', '', name, flags=re.IGNORECASE)
-    return name.strip()
-
-def _fmt_menu(name: str, price) -> str:
-    name = _clean_menu_name(name)
-    if price:
-        try:
-            return f"{name} {int(price):,}원"
-        except (ValueError, TypeError):
-            pass
-    return name
-
-
-def _extract_menus_from_obj(obj) -> list[str]:
-    """JSON 객체(dict/list)에서 메뉴명+가격 리스트 추출. 카테고리 구조 자동 처리."""
-    results: list[str] = []
-
-    def _collect(o, depth=0):
-        if depth > 12 or len(results) >= 4:
-            return
-        if isinstance(o, list):
-            for item in o:
-                _collect(item, depth + 1)
-                if len(results) >= 4:
-                    return
-        elif isinstance(o, dict):
-            name = (o.get('name') or o.get('menuName') or '').strip()
-            if name and _is_real_menu(name):
-                price_raw = o.get('price') or o.get('priceStr') or o.get('priceContent') or ''
-                p_num = re.search(r'\d+', str(price_raw).replace(',', ''))
-                results.append(_fmt_menu(name, p_num.group() if p_num else None))
-                return  # 이름 있는 항목은 더 안 파고듦
-            # 이름 없으면 하위 목록 탐색 (카테고리 노드)
-            for key in ('menus', 'menuList', 'items', 'menuInfo'):
-                sub = o.get(key)
-                if isinstance(sub, (list, dict)):
-                    _collect(sub, depth + 1)
-                    if len(results) >= 4:
-                        return
-
-    _collect(obj)
-    return results
-
-
-def _parse_next_data_menu(html: str) -> list[str]:
-    """__NEXT_DATA__ JSON에서 대표 메뉴 추출"""
-    m = re.search(r'<script[^>]+id="__NEXT_DATA__"[^>]*>(.*?)</script>', html, re.DOTALL)
-    if not m:
-        print("Menu: __NEXT_DATA__ script tag not found")
-        return []
-    try:
-        data = json.loads(m.group(1))
-
-        # 재귀적으로 menus/menuList 배열 노드 찾기
-        def find_menu_root(obj, depth=0):
-            if depth > 12:
-                return None
-            if isinstance(obj, dict):
-                for key in ('menuList', 'menus', 'menuInfo'):
-                    val = obj.get(key)
-                    if isinstance(val, list) and val:
-                        # 직접 메뉴 항목이거나 카테고리 컨테이너
-                        first = val[0] if isinstance(val[0], dict) else {}
-                        if ('name' in first or 'menuName' in first or
-                                'menus' in first or 'menuList' in first):
-                            return val
-                for val in obj.values():
-                    if isinstance(val, (dict, list)):
-                        r = find_menu_root(val, depth + 1)
-                        if r is not None:
-                            return r
-            elif isinstance(obj, list):
-                for item in obj:
-                    if isinstance(item, (dict, list)):
-                        r = find_menu_root(item, depth + 1)
-                        if r is not None:
-                            return r
-            return None
-
-        root = find_menu_root(data)
-        if root is not None:
-            result = _extract_menus_from_obj(root)
-            if result:
-                print(f"Menu from __NEXT_DATA__: {result}")
-                return result
-            print(f"Menu: found menu root but extracted 0 items (root length={len(root)})")
-        else:
-            print("Menu: no menu root found in __NEXT_DATA__")
-    except Exception as e:
-        print(f"NEXT_DATA menu error: {e}")
-    return []
-
-
-def get_naver_place_menu(place_id: str) -> list[str]:
-    """네이버 플레이스 메뉴탭 상위 4개 (서비스/무료 제외, 가격 포맷 00,000원)"""
-    if not place_id:
-        return []
-
-    mobile_headers = {
-        "User-Agent": "Mozilla/5.0 (Linux; Android 13; SM-S908N) AppleWebKit/537.36 "
-                      "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
-        "Referer": "https://map.naver.com/",
-        "Accept-Language": "ko-KR,ko;q=0.9",
-    }
-    pc_headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                      "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        "Referer": "https://map.naver.com/",
-        "Accept-Language": "ko-KR,ko;q=0.9",
-    }
-
-    def _parse_apollo_menus(html: str) -> list[str]:
-        """__APOLLO_STATE__에서 Menu:{place_id}_{n} 키로 메뉴 추출"""
-        apollo_idx = html.find('__APOLLO_STATE__')
-        if apollo_idx < 0:
-            return []
-        try:
-            start = html.index('{', apollo_idx)
-            depth = 0
-            for ci, ch in enumerate(html[start:], start):
-                if ch == '{': depth += 1
-                elif ch == '}':
-                    depth -= 1
-                    if depth == 0: break
-            apollo = json.loads(html[start:ci+1])
-        except Exception as e:
-            print(f"Apollo parse error: {e}")
-            return []
-        prefix = f'Menu:{place_id}_'
-        entries = []
-        for k, v in apollo.items():
-            if k.startswith(prefix):
-                try:
-                    entries.append((int(k[len(prefix):]), v))
-                except ValueError:
-                    pass
-        entries.sort(key=lambda x: x[0])
-        with_price: list[str] = []
-        without_price: list[str] = []
-        for _, m in entries:
-            n = (m.get('name') or '').strip()
-            if n and _is_real_menu(n):
-                formatted = _fmt_menu(n, m.get('price'))
-                if m.get('price'):
-                    with_price.append(formatted)
-                else:
-                    without_price.append(formatted)
-        combined = with_price + without_price
-        return combined[:5]
-
-    # 1. 모바일 메뉴 페이지 → __APOLLO_STATE__ 파싱
-    pages = [
-        (f"https://m.place.naver.com/restaurant/{place_id}/menu/foods", mobile_headers),
-        (f"https://pcmap.place.naver.com/restaurant/{place_id}/menu/foods", pc_headers),
-        (f"https://m.place.naver.com/place/{place_id}/menu", mobile_headers),
-    ]
-    for url, hdrs in pages:
-        try:
-            res = requests.get(url, headers=hdrs, timeout=8)
-            print(f"Menu page {url}: HTTP {res.status_code}")
-            if res.status_code != 200:
-                continue
-            res.encoding = 'utf-8'
-            menus = _parse_apollo_menus(res.text)
-            if menus:
-                print(f"Menu from Apollo ({url}): {menus}")
-                return menus
-            # 정규식 폴백: "name":"메뉴명" + "price":"가격" 패턴
-            pairs = re.findall(
-                r'"(?:name|menuName)"\s*:\s*"([^"]{1,40})"(?:(?!"name")[^}]){0,300}'
-                r'"price(?:Str|Content)?"\s*:\s*"?(\d[\d,]*)"?',
-                res.text)
-            if pairs:
-                menus = [_fmt_menu(n, p.replace(',', '')) for n, p in pairs
-                         if _is_real_menu(n)][:4]
-                if menus:
-                    print(f"Menu from regex ({url}): {menus}")
-                    return menus
-        except Exception as e:
-            print(f"Menu page error ({url}): {e}")
-
-    # 2. summary API (카테고리 구조 포함 처리)
-    try:
-        res = requests.get(
-            f"https://map.naver.com/v5/api/sites/summary/{place_id}",
-            headers=pc_headers, timeout=8
-        )
-        print(f"Summary API: HTTP {res.status_code}")
-        if res.status_code == 200:
-            data = res.json()
-            raw = data.get("menus", [])
-            menus: list[str] = []
-            for item in raw:
-                if not isinstance(item, dict):
-                    continue
-                n = item.get("name", "").strip()
-                if n and _is_real_menu(n):
-                    menus.append(_fmt_menu(n, item.get("price")))
-                elif "menus" in item:  # 카테고리 → 하위 메뉴
-                    for sub in item.get("menus", []):
-                        if not isinstance(sub, dict):
-                            continue
-                        sn = sub.get("name", "").strip()
-                        if sn and _is_real_menu(sn):
-                            menus.append(_fmt_menu(sn, sub.get("price")))
-                if len(menus) >= 4:
-                    break
-            if menus:
-                result = menus[:4]
-                print(f"Menu from summary API: {result}")
-                return result
-    except Exception as e:
-        print(f"Menu summary error: {e}")
-    return []
-
-
-# ── 블로그 리뷰 AI 요약 ───────────────────────────────────────────────────────────
-
-def fetch_naver_place_reviews(place_id: str) -> list[str]:
-    """네이버 지도 place_id로 해당 맛집의 방문자 리뷰를 직접 가져옴."""
-    snippets = []
-    mobile_headers = {
-        "User-Agent": "Mozilla/5.0 (Linux; Android 12; SM-S906N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/112.0.0.0 Mobile Safari/537.36",
-        "Accept-Language": "ko-KR,ko;q=0.9",
-        "Referer": f"https://m.place.naver.com/place/{place_id}/review/visitor",
-    }
-    # 한 경로만 시도 (타임아웃 3초 — 실패하면 즉시 블로그 검색으로 폴백)
-    try:
-        url = f"https://m.place.naver.com/place/{place_id}/review/visitor"
-        res = requests.get(url, headers=mobile_headers, timeout=3)
-        if res.status_code == 200:
-            text = res.text
-            bodies = re.findall(r'"body"\s*:\s*"((?:[^"\\]|\\.){20,400})"', text)
-            for body in bodies:
-                decoded = body.replace('\\n', ' ').replace('\\"', '"').replace('\\\\', '\\').strip()
-                if decoded and decoded not in snippets:
-                    snippets.append(decoded)
-                if len(snippets) >= 8:
-                    break
-            if snippets:
-                print(f"Got {len(snippets)} Naver place reviews for {place_id}")
-    except Exception as e:
-        print(f"Naver place review error: {e}")
-    return snippets
-
-
-def fetch_blog_review_snippets(name: str, address: str = None, place_id: str = None) -> list[str]:
-    # place_id가 있으면 네이버 지도 방문자 리뷰를 우선 사용
-    if place_id:
-        snippets = fetch_naver_place_reviews(place_id)
-        if snippets:
-            return snippets
-        print(f"No place reviews found for {place_id}, falling back to blog search")
-
-    # 일반 블로그 검색으로 폴백
-    query = f"{name} 맛집 후기"
-    if address:
-        district_match = re.search(r'(\S+[구동시])\b', address)
-        if district_match:
-            query = f"{name} {district_match.group(1)} 후기"
-    print(f"Blog query: {query}")
-    try:
-        res = requests.get(
-            "https://openapi.naver.com/v1/search/blog.json",
-            headers={
-                "X-Naver-Client-Id": NAVER_SEARCH_CLIENT_ID,
-                "X-Naver-Client-Secret": NAVER_SEARCH_CLIENT_SECRET,
-            },
-            params={"query": query, "display": 10, "sort": "date"},
-            timeout=10
-        )
-        if res.status_code == 200:
-            items = res.json().get("items", [])
-            snippets = []
-            name_words = re.findall(r'[가-힣]{2,}|[a-zA-Z]{3,}', name)
-            for item in items:
-                title = re.sub(r'<[^>]+>', '', item.get("title", "")).strip()
-                desc = re.sub(r'<[^>]+>', '', item.get("description", "")).strip()
-                combined = (title + " " + desc).lower()
-                # 식당명의 주요 단어가 하나라도 포함된 블로그만 채택
-                if name_words and not any(w.lower() in combined for w in name_words):
-                    continue
-                if desc and len(desc) > 20:
-                    snippets.append(desc)
-                if len(snippets) >= 5:
-                    break
-            return snippets
-    except Exception as e:
-        print(f"Blog search error: {e}")
-    return []
 
 
 # ── API ───────────────────────────────────────────────────────────────────────
@@ -1486,81 +892,14 @@ class DebugSearchRequest(BaseModel):
     user_lng: float | None = None
 
 def debug_search(req: DebugSearchRequest):
-    """식당 이름+위치 → 좌표+place_id+메뉴 전체 플로우 디버그"""
+    """식당 이름+위치 → 좌표 디버그"""
     result = get_coordinates(
         req.location or "",
         name=req.name,
         user_lat=req.user_lat,
         user_lng=req.user_lng,
     )
-    if result and not result.get("place_id") and result.get("lat"):
-        pid = get_naver_place_id_by_search(
-            result.get("name") or req.name,
-            lat=result["lat"], lng=result["lng"],
-            address=result.get("full_address"),
-        )
-        if pid:
-            result["place_id"] = pid
-    menus = get_naver_place_menu(result["place_id"]) if result and result.get("place_id") else []
-    return {"input": req.model_dump(), "result": result, "menus": menus}
-
-
-@app.post("/review_summary")
-def get_review_summary(request: ReviewRequest):
-    print(f"Review summary request: {request.name} / {request.address}")
-    snippets = fetch_blog_review_snippets(request.name, request.address, request.place_id)
-    print(f"Snippets found: {len(snippets)}")
-    if not snippets:
-        return error_body("reviews_not_found")
-    if not client:
-        print("Gemini API key not set")
-        return error_body("service_unavailable")
-
-    review_text = "\n".join(f"- {s}" for s in snippets)
-    prompt = f"""
-다음은 식당 "{request.name}"에 대한 네이버 블로그 방문 후기 발췌입니다:
-{review_text}
-
-위 내용만을 바탕으로, 방문 전 꼭 알아야 할 실용적인 제약사항과 핵심 정보를 한 줄로 요약하세요.
-아래 항목이 언급된 경우 우선적으로 포함하세요:
-- 주차 가능/불가
-- 아기의자/유아시설 유무
-- 웨이팅/예약 필요 여부
-- 포장 가능 여부
-- 반려동물 동반 가능 여부
-- 영업시간 주의사항 (브레이크타임, 조기마감 등)
-- 현금 전용 여부
-
-30자 이내 한국어로. 없는 정보는 언급하지 마세요.
-예시: "주차 가능, 주말 웨이팅 1시간, 아기의자 있음"
-요약만 출력:
-"""
-    hit_rate_limit = False
-    for model in GEMINI_MODELS:
-        try:
-            response = client.models.generate_content(model=model, contents=prompt)
-            summary = response.text.strip().strip('"')
-            return {"success": True, "summary": summary}
-        except Exception as e:
-            err = str(e)
-            print(f"Review Gemini error ({model}): {err[:300]}")
-            is_rate = ("429" in err or "resource_exhausted" in err.lower()
-                       or "quota" in err.lower() or "rate limit" in err.lower())
-            if is_rate:
-                hit_rate_limit = True
-                time.sleep(5)
-            elif "503" in err or "unavailable" in err.lower() or "overloaded" in err.lower():
-                time.sleep(3)
-            continue
-    if hit_rate_limit:
-        return error_body("ai_unavailable", retry_after=60)
-    return error_body("ai_unavailable")
-
-
-def debug_menu(place_id: str):
-    """메뉴 파싱 디버그용"""
-    menus = get_naver_place_menu(place_id)
-    return {"place_id": place_id, "menus": menus}
+    return {"input": req.model_dump(), "result": result}
 
 
 @app.post("/analyze")
@@ -1664,15 +1003,6 @@ def _extract_reel_restaurants(request: AnalysisRequest, progress=_no_progress) -
     return {"success": True, "thumbnail_url": thumbnail_url, "restaurants_raw": restaurants_raw}
 
 
-def _fill_place_id(name: str, coords: dict):
-    """PlaceID가 없으면 이름+주소로 정확한 지점 검색"""
-    if not coords.get("place_id") and coords.get("lat") and coords.get("lng"):
-        pid = get_naver_place_id_by_search(
-            name, coords["lat"], coords["lng"], address=coords.get("full_address"))
-        if pid:
-            coords["place_id"] = pid
-
-
 def _match_place(restaurant: dict, user_lat: float | None, user_lng: float | None,
                  coords: dict | None = None) -> tuple[dict | None, dict]:
     """이름·위치로 실제 지점을 찾아 (좌표, 매칭 정보)를 준다. 이미 찾아 뒀으면 coords 로 넘긴다.
@@ -1692,21 +1022,12 @@ def _match_place(restaurant: dict, user_lat: float | None, user_lng: float | Non
         restaurant["name"] = coords["name"]
     if coords.get("category"):
         restaurant["category"] = coords["category"]
-    _fill_place_id(restaurant.get("name") or "", coords)
-    if match["candidates"]:  # 첫 후보가 바로 이 가게다
-        match["candidates"][0]["place_id"] = coords.get("place_id")
     return coords, match
 
 
-def _with_details(restaurant: dict, coords: dict | None, match: dict) -> dict:
-    """별점과 대표메뉴를 채워 응답 항목 하나를 만든다."""
-    if coords and coords.get("place_id"):
-        coords.update(get_naver_place_rating(coords["place_id"]))
-        # 네이버 대표메뉴 항상 우선 사용 (캡션 메뉴 덮어씀)
-        naver_menu = get_naver_place_menu(coords["place_id"])
-        if naver_menu:
-            restaurant["menu"] = naver_menu
-    print(f"  {restaurant.get('name')} → match={match['confidence']}, cat={restaurant.get('category')}, menu={len(restaurant.get('menu', []))}")
+def _entry(restaurant: dict, coords: dict | None, match: dict) -> dict:
+    """응답의 restaurants[] 항목 하나."""
+    print(f"  {restaurant.get('name')} → match={match['confidence']}, cat={restaurant.get('category')}")
     return {"data": restaurant, "coordinates": coords, "match": match}
 
 
@@ -1723,14 +1044,9 @@ def _analyze_reel_inner(request: AnalysisRequest, progress=_no_progress) -> dict
         progress("caption", found=len(extracted["restaurants_raw"]))
     thumbnail_url = extracted["thumbnail_url"]
 
-    # 1) 지점 매칭: 좌표·place_id
     progress("match", found=len(extracted["restaurants_raw"]))
-    matched = [(r, _match_place(r, request.user_lat, request.user_lng))
-               for r in extracted["restaurants_raw"]]
-
-    # 2) 상세: 별점·대표메뉴
-    progress("details")
-    restaurants = [_with_details(r, coords, match) for r, (coords, match) in matched]
+    restaurants = [_entry(r, *_match_place(r, request.user_lat, request.user_lng))
+                   for r in extracted["restaurants_raw"]]
 
     return {
         "success": True,
@@ -1771,28 +1087,7 @@ def lookup_place(request: PlaceLookupRequest):
     coords, match = _match_place(restaurant, lat, lng, coords)
     if match["confidence"] == "none":
         return error_body("place_not_found")
-    return {"success": True, "restaurants": [_with_details(restaurant, coords, match)]}
-
-
-# ── 후보에서 고른 지점의 상세 ────────────────────────────────────────────────────
-class PlaceDetailsRequest(BaseModel):
-    """match.candidates 항목을 그대로 보낸다."""
-    name: str = Field(min_length=1, max_length=80)
-    full_address: str | None = Field(default=None, max_length=200)
-    lat: float | None = Field(default=None, ge=-90, le=90)
-    lng: float | None = Field(default=None, ge=-180, le=180)
-    place_id: str | None = Field(default=None, pattern=r"^[0-9]{5,15}$")
-    category: str | None = Field(default=None, max_length=40)
-
-
-@app.post("/places/details")
-def place_details(request: PlaceDetailsRequest):
-    coords = {**request.model_dump(), "rating": None, "review_count": None}
-    restaurant = {"name": request.name, "location": request.full_address,
-                  "menu": [], "category": request.category}
-    _fill_place_id(request.name, coords)
-    match = {**_match_info(), "query": {"name": request.name, "location": None}}
-    return {"success": True, "restaurants": [_with_details(restaurant, coords, match)]}
+    return {"success": True, "restaurants": [_entry(restaurant, coords, match)]}
 
 
 # ── 비동기 분석 작업 ──────────────────────────────────────────────────────────
@@ -1804,7 +1099,6 @@ JOB_STAGES = (
     ("caption", "캡션에서 가게 찾기"),
     ("frames", "영상 장면에서 간판 읽기"),
     ("match", "네이버 지도에서 위치 맞추기"),
-    ("details", "메뉴·별점 정리"),
 )
 _STAGE_KEYS = [key for key, _ in JOB_STAGES]
 JOB_TTL = timedelta(hours=1)
@@ -1954,7 +1248,6 @@ def get_analyze_job(job_id: str):
 # ── 디버그 라우트 등록 (ENABLE_DEBUG_ROUTES=1 일 때만) ──────────────────────────
 if ENABLE_DEBUG_ROUTES:
     app.post("/debug_search")(debug_search)
-    app.get("/debug_menu/{place_id}")(debug_menu)
 
 
 if __name__ == "__main__":
