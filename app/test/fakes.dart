@@ -4,13 +4,13 @@ import 'package:reeleat/core/models.dart';
 
 const reel = 'https://www.instagram.com/reel/ABC123/';
 
-const noodle = Place(name: '가나국수', category: '한식', address: '서울 마포구', lat: 37.56, lng: 126.92, placeId: '1', rating: 4.5, reviewCount: 1234, menu: ['비빔국수 9,000원']);
+const noodle = Place(name: '가나국수', category: '한식', address: '서울 마포구', lat: 37.56, lng: 126.92, placeId: '1', rating: 4.5, reviewCount: 1234, menu: [MenuItem('비빔국수', price: '9,000원')]);
 const bakery = Place(name: '다라빵집', category: '카페/디저트', address: '서울 성동구', lat: 37.54, lng: 127.05, placeId: '2');
 const unknown = Place(name: '바사식당', address: '연남동');
 
 const yeonnam = Place(name: '사아돈카츠 연남점', category: '일식', address: '서울 마포구 연남동', lat: 37.56, lng: 126.92, placeId: '31');
 const hongdae = Place(name: '사아돈카츠 홍대점', category: '일식', address: '서울 마포구 서교동', lat: 37.55, lng: 126.92);
-const branches = Place(name: '사아돈카츠 연남점', category: '일식', address: '서울 마포구 연남동', lat: 37.56, lng: 126.92, placeId: '31', menu: ['로스카츠 12,000원'],
+const branches = Place(name: '사아돈카츠 연남점', category: '일식', address: '서울 마포구 연남동', lat: 37.56, lng: 126.92, placeId: '31', menu: [MenuItem('로스카츠', price: '12,000원')],
     match: PlaceMatch(level: MatchLevel.unsure, reason: 'branches', name: '사아돈카츠', area: '마포',
         candidates: [Candidate(yeonnam, inArea: true), Candidate(hongdae)]));
 

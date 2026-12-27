@@ -18,9 +18,11 @@
   "success": true,
   "restaurants": [
     {
-      "data": { "name": "가나돈카츠 연남점", "location": "연남동", "menu": ["로스카츠 12,000원"], "category": "일식" },
+      "data": { "name": "가나돈카츠 연남점", "location": "연남동", "menu": ["로스카츠 12,000원"], "category": "일식",
+                "menu_items": [{ "name": "로스카츠", "price": "12,000원", "note": "두툼한 등심", "image": "https://…",
+                                 "signature": true, "sizes": [] }] },
       "coordinates": { "name": "가나돈카츠 연남점", "full_address": "서울특별시 마포구 …", "lat": 37.56, "lng": 126.92,
-                       "place_id": "12345678", "rating": 4.5, "review_count": 812 },
+                       "place_id": "12345678", "rating": 4.5, "review_count": 812, "phone": "02-000-0000" },
       "match": { "confidence": "high", "reason": null, "candidates": [] }
     }
   ]

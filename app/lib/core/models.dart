@@ -63,11 +63,65 @@ class PlaceMatch {
   }
 }
 
+/// 메뉴 한 줄. 크기만 다른 메뉴는 [sizes] 로 묶여 온다.
+class MenuItem {
+  const MenuItem(this.name, {this.price, this.note, this.image, this.signature = false, this.sizes = const []});
+
+  final String name;
+  final String? price;
+  final String? note;
+  final String? image;
+
+  /// 가게가 대표 메뉴로 올린 것.
+  final bool signature;
+  final List<({String label, String price})> sizes;
+
+  /// "짬짜면 13,000원" 처럼 한 줄로 온 메뉴를 이름과 값으로 나눈다. 값이 없으면 이름만 남는다.
+  factory MenuItem.line(String line) {
+    final m = RegExp(r'^(.+?)\s+([\d,]+\s*원)$').firstMatch(line.trim());
+    return m == null ? MenuItem(line.trim()) : MenuItem(m[1]!, price: m[2]);
+  }
+
+  static MenuItem? parse(Object? json) {
+    if (_text(json) case final line?) return MenuItem.line(line);
+    if (json is! Map || _text(json['name']) == null) return null;
+    return MenuItem(
+      _text(json['name'])!,
+      price: _text(json['price']),
+      note: _text(json['note']),
+      image: _text(json['image']),
+      signature: json['signature'] == true,
+      sizes: [
+        if (json['sizes'] is List)
+          for (final s in json['sizes'] as List)
+            if (s is Map && _text(s['label']) != null && _text(s['price']) != null)
+              (label: _text(s['label'])!, price: _text(s['price'])!),
+      ],
+    );
+  }
+
+  static List<MenuItem> list(Object? json) => [
+        if (json is List)
+          for (final m in json) ?parse(m),
+      ];
+
+  Map<String, Object?> toJson() => {
+        'name': name,
+        'price': price,
+        'note': note,
+        'image': image,
+        'signature': signature,
+        'sizes': [for (final s in sizes) {'label': s.label, 'price': s.price}],
+      };
+}
+
 /// 저장한(또는 저장할) 가게 하나.
 class Place {
   const Place({
     required this.name,
     this.category,
+    this.kind,
+    this.phone,
     this.address,
     this.lat,
     this.lng,
@@ -80,18 +134,23 @@ class Place {
     this.savedAt,
     this.visited = false,
     this.listName,
+    this.infoAt,
     this.match,
   });
 
   final String name;
   final String? category;
+
+  /// 지도에 적힌 자세한 업종. "생선회", "냉면" 같은 것.
+  final String? kind;
+  final String? phone;
   final String? address;
   final double? lat;
   final double? lng;
   final String? placeId;
   final double? rating;
   final int? reviewCount;
-  final List<String> menu;
+  final List<MenuItem> menu;
   final String? reelUrl;
   final String? thumbnailUrl;
   final DateTime? savedAt;
@@ -99,6 +158,9 @@ class Place {
 
   /// 내가 만든 리스트 이름. null 이면 기본(가고싶어요)에만 있다.
   final String? listName;
+
+  /// 별점·메뉴를 서버에서 받은 때. 오래되면 상세 화면이 다시 받는다.
+  final DateTime? infoAt;
 
   /// 결과 화면에서만 쓴다. 저장하면 사라진다([copyWith], [toJson]).
   final PlaceMatch? match;
@@ -126,17 +188,15 @@ class Place {
     return Place(
       name: name,
       category: _text(data['category']) ?? _text(at['category']),
+      kind: found ? _text(_text(at['naver_category'])?.split('>').last) : null,
+      phone: found ? _text(at['phone']) : null,
       address: (found ? _text(at['full_address']) : null) ?? _text(data['location']),
       lat: located ? lat : null,
       lng: located ? lng : null,
       placeId: _text(at['place_id']?.toString()),
       rating: _double(at['rating']),
       reviewCount: _int(at['review_count']),
-      menu: [
-        if (data['menu'] is List)
-          for (final m in data['menu'] as List)
-            if (_text(m) != null) _text(m)!,
-      ],
+      menu: MenuItem.list(data['menu_items'] ?? data['menu']),
       reelUrl: reelUrl,
       thumbnailUrl: thumbnailUrl,
       match: match,
@@ -147,6 +207,8 @@ class Place {
   Place inReel(Place source, {PlaceMatch? match}) => Place(
         name: name,
         category: category ?? source.category,
+        kind: kind,
+        phone: phone,
         address: address,
         lat: lat,
         lng: lng,
@@ -164,57 +226,62 @@ class Place {
     return Place(
       name: _text(json['name'])!,
       category: _text(json['category']),
+      kind: _text(json['kind']),
+      phone: _text(json['phone']),
       address: _text(json['address']),
       lat: _double(json['lat']),
       lng: _double(json['lng']),
       placeId: _text(json['placeId']),
       rating: _double(json['rating']),
       reviewCount: _int(json['reviewCount']),
-      menu: [
-        if (json['menu'] is List)
-          for (final m in json['menu'] as List)
-            if (m is String) m,
-      ],
+      menu: MenuItem.list(json['menu']),
       reelUrl: _text(json['reelUrl']),
       thumbnailUrl: _text(json['thumbnailUrl']),
       savedAt: DateTime.tryParse(_text(json['savedAt']) ?? ''),
       visited: json['visited'] == true,
       listName: _text(json['listName']),
+      infoAt: DateTime.tryParse(_text(json['infoAt']) ?? ''),
     );
   }
 
   Map<String, Object?> toJson() => {
         'name': name,
         'category': category,
+        'kind': kind,
+        'phone': phone,
         'address': address,
         'lat': lat,
         'lng': lng,
         'placeId': placeId,
         'rating': rating,
         'reviewCount': reviewCount,
-        'menu': menu,
+        'menu': [for (final m in menu) m.toJson()],
         'reelUrl': reelUrl,
         'thumbnailUrl': thumbnailUrl,
         'savedAt': savedAt?.toIso8601String(),
         'visited': visited,
         'listName': listName,
+        'infoAt': infoAt?.toIso8601String(),
       };
 
-  Place copyWith({DateTime? savedAt, bool? visited, String? Function()? listName}) => Place(
+  Place copyWith({DateTime? savedAt, bool? visited, String? Function()? listName, DateTime? infoAt, Place? info}) => Place(
         name: name,
         category: category,
+        kind: info?.kind ?? kind,
+        phone: info?.phone ?? phone,
         address: address,
         lat: lat,
         lng: lng,
         placeId: placeId,
-        rating: rating,
-        reviewCount: reviewCount,
-        menu: menu,
+        rating: info?.rating ?? rating,
+        reviewCount: info?.reviewCount ?? reviewCount,
+        menu: info == null || info.menu.isEmpty ? menu : info.menu,
         reelUrl: reelUrl,
         thumbnailUrl: thumbnailUrl,
         savedAt: savedAt ?? this.savedAt,
         visited: visited ?? this.visited,
         listName: listName == null ? this.listName : listName(),
+        infoAt: infoAt ?? this.infoAt,
       );
 }
 

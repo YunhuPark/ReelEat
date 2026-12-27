@@ -4,6 +4,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../core/config.dart';
 import '../core/device.dart';
 import '../core/models.dart';
+import '../tactile/hero_card.dart';
 import 'theme.dart';
 
 (IconData, Color, Color) _look(String? category) => switch (category) {
@@ -19,7 +20,7 @@ import 'theme.dart';
     };
 
 /// 릴스 썸네일. 인스타그램 이미지 주소는 며칠 지나면 만료되므로,
-/// 못 불러오면 음식 종류 그림으로 대신한다.
+/// 못 불러오면 메뉴 사진, 그것도 없으면 음식 종류 그림으로 대신한다.
 class PlaceThumb extends StatelessWidget {
   const PlaceThumb(this.place, {super.key, this.iconSize = 24});
 
@@ -29,24 +30,135 @@ class PlaceThumb extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final (icon, bg, fg) = _look(place.category);
-    final fallback = ColoredBox(
+    final art = ColoredBox(
       color: bg,
-      child: Center(child: Icon(icon, size: iconSize, color: fg)),
+      // 큰 그림은 아래쪽에 글자나 단추가 겹치므로 조금 올려 둔다.
+      child: Align(
+        alignment: Alignment(0, iconSize > 24 ? -0.4 : 0),
+        child: Icon(icon, size: iconSize, color: fg),
+      ),
     );
-    final url = place.thumbnailUrl;
-    return ExcludeSemantics(
-      child: url == null
-          ? fallback
-          : Image.network(
-              url,
-              fit: BoxFit.cover,
-              width: double.infinity,
-              height: double.infinity,
-              errorBuilder: (_, _, _) => fallback,
-              frameBuilder: (_, child, frame, sync) => frame == null && !sync ? fallback : child,
+    // 메뉴 줄에 맞춘 작은 사진이라, 크게 쓸 때는 큰 것을 받는다.
+    final photo = place.menu
+        .map((m) => m.image)
+        .nonNulls
+        .firstOrNull
+        ?.replaceFirst('type=f320_320', iconSize > 24 ? 'type=f640_640' : 'type=f320_320');
+    final backup = photo == null ? art : NetPhoto(photo, fallback: art);
+    final reel = place.thumbnailUrl;
+    return ExcludeSemantics(child: reel == null ? backup : NetPhoto(reel, fallback: backup, waiting: art));
+  }
+}
+
+/// 칸을 가득 채우는 사진. 받는 동안과 실패했을 때 빈칸이 보이지 않는다.
+class NetPhoto extends StatelessWidget {
+  const NetPhoto(this.url, {super.key, required this.fallback, this.waiting});
+
+  final String url;
+  final Widget fallback;
+  final Widget? waiting;
+
+  @override
+  Widget build(BuildContext context) => Image.network(
+        url,
+        fit: BoxFit.cover,
+        width: double.infinity,
+        height: double.infinity,
+        // 웹에서만 쓰인다. 다른 사이트의 사진을 읽지 못하면 img 태그로 보여 준다.
+        webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
+        errorBuilder: (_, _, _) => fallback,
+        frameBuilder: (_, child, frame, sync) => frame == null && !sync ? waiting ?? fallback : child,
+      );
+}
+
+/// 사진이 주인공인 카드. 홈과 저장함이 같이 쓴다.
+class PlaceCard extends StatelessWidget {
+  const PlaceCard(this.place, {super.key, required this.heroTag, required this.onTap});
+
+  final Place place;
+  final String heroTag;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    const white = TextStyle(color: Colors.white);
+    final meta = [?place.kind ?? place.category, ?areaOf(place.address)].join(' · ');
+    return Semantics(
+      button: true,
+      child: TactilePressable(
+        onTap: onTap,
+        child: Stack(fit: StackFit.expand, children: [
+          HeroSurface(tag: heroTag, radius: 18, child: PlaceThumb(place, iconSize: 48)),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(18),
+              gradient: const LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                stops: [0.4, 0.72, 1],
+                colors: [Color(0x00000000), Color(0x99000000), Color(0xD9000000)],
+              ),
             ),
+          ),
+          if (place.visited)
+            const Positioned(
+              top: 10,
+              left: 10,
+              child: _Pill(icon: Icons.check_circle, text: '가봤어요', color: Tone.ok),
+            ),
+          Positioned(
+            left: 14,
+            right: 14,
+            bottom: 12,
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(place.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: Type.heading.merge(white)),
+              if (meta.isNotEmpty)
+                Text(meta, maxLines: 1, overflow: TextOverflow.ellipsis, style: Type.small.merge(white)),
+              if (ratingText(place) case final facts?)
+                Text(facts,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Type.small.merge(white).copyWith(fontWeight: FontWeight.w700)),
+            ]),
+          ),
+        ]),
+      ),
     );
   }
+}
+
+class _Pill extends StatelessWidget {
+  const _Pill({required this.icon, required this.text, required this.color});
+
+  final IconData icon;
+  final String text;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+        decoration: const ShapeDecoration(color: Colors.white, shape: StadiumBorder()),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(6, 3, 9, 3),
+          child: Row(mainAxisSize: MainAxisSize.min, spacing: 4, children: [
+            Icon(icon, size: 15, color: color),
+            Text(text, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: color)),
+          ]),
+        ),
+      );
+}
+
+const _provinces = {
+  '경상남도': '경남', '경상북도': '경북', '전라남도': '전남', '전라북도': '전북', '전북특별자치도': '전북',
+  '충청남도': '충남', '충청북도': '충북', '경기도': '경기', '강원도': '강원', '강원특별자치도': '강원',
+  '제주특별자치도': '제주', '제주도': '제주',
+};
+
+/// "경상남도 김해시 장유로334번길 30" → "경남 김해시". 카드에 적을 만큼만 남긴다.
+String? areaOf(String? address) {
+  final words = (address ?? '').trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).take(2).toList();
+  if (words.isEmpty) return null;
+  words[0] = _provinces[words[0]] ?? words[0].replaceFirst(RegExp(r'(특별시|광역시|특별자치시)$'), '');
+  return words.join(' ');
 }
 
 String placeMeta(Place p, {double? km}) => [
@@ -55,18 +167,16 @@ String placeMeta(Place p, {double? km}) => [
       if (km != null) kmLabel(km),
     ].join(' · ');
 
-String? ratingText(Place p) => p.rating == null
-    ? null
-    : '★ ${p.rating!.toStringAsFixed(1)}${p.reviewCount == null ? '' : ' (${thousands(p.reviewCount!)})'}';
+/// 별점이 없는 가게도 많다. 그때는 리뷰 수만 보여 준다.
+String? ratingText(Place p) => switch ((p.rating, p.reviewCount)) {
+      (null, null) => null,
+      (null, final n?) => '리뷰 ${thousands(n)}',
+      (final r?, null) => '★ ${r.toStringAsFixed(1)}',
+      (final r?, final n?) => '★ ${r.toStringAsFixed(1)} (${thousands(n)})',
+    };
 
 String thousands(int n) =>
     '$n'.replaceAllMapped(RegExp(r'(\d)(?=(\d{3})+$)'), (m) => '${m[1]},');
-
-/// "짬짜면 13,000원" 을 이름과 값으로 나눈다. 값이 없으면 이름만 남는다.
-(String, String?) splitMenu(String line) {
-  final m = RegExp(r'^(.+?)\s+([\d,]+\s*원)$').firstMatch(line.trim());
-  return m == null ? (line.trim(), null) : (m[1]!, m[2]);
-}
 
 class Notice extends StatelessWidget {
   const Notice({super.key, required this.child, this.warm = false});
@@ -77,7 +187,7 @@ class Notice extends StatelessWidget {
   @override
   Widget build(BuildContext context) => DecoratedBox(
         decoration: BoxDecoration(
-          color: warm ? Tone.accentSoft : Tone.mist,
+          color: warm ? Tone.accentSoft : Colors.white,
           borderRadius: BorderRadius.circular(14),
           border: warm ? Border.all(color: Tone.accentLine) : null,
         ),

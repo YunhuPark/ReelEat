@@ -126,7 +126,8 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
     return PopScope(
       canPop: !_confirming,
       child: Scaffold(
-        appBar: AppBar(backgroundColor: Colors.white, scrolledUnderElevation: 0),
+        backgroundColor: Tone.mist,
+        appBar: AppBar(backgroundColor: Tone.mist, scrolledUnderElevation: 0),
         body: ListView(
           padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
           children: [

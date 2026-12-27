@@ -40,6 +40,7 @@ class _ShellState extends State<Shell> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: Tone.mist,
       body: UndoSnackbarHost(
         controller: AppScope.of(context).undo,
         color: Tone.accentLine,

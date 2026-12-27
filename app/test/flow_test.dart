@@ -17,6 +17,7 @@ Future<App> open(
   bool onboarded = true,
   List<Place> saved = const [],
   String route = '/',
+  KeyValue? stored,
   double textScale = 1,
 }) async {
   t.view.physicalSize = const Size(390, 844);
@@ -24,9 +25,10 @@ Future<App> open(
   t.platformDispatcher.textScaleFactorTestValue = textScale;
   addTearDown(t.view.reset);
   addTearDown(t.platformDispatcher.clearAllTestValues);
-  final app = App(api: api, store: PlaceStore(MemoryKeyValue()), device: device);
+  final app = App(api: api, store: PlaceStore(stored ?? MemoryKeyValue()), device: device);
   if (onboarded) await app.store.finishOnboarding();
   if (saved.isNotEmpty) await app.store.saveAll(saved);
+  await t.pumpWidget(const SizedBox()); // 한 테스트에서 두 번 열 때 앞의 앱이 남지 않게
   await t.pumpWidget(ReelEatApp(app: app, route: route));
   await settle(t);
   return app;
@@ -84,7 +86,8 @@ void main() {
     await tapText(t, '가나국수');
     expect(find.text('네이버지도에서 보기'), findsOneWidget);
     expect(find.text('9,000원'), findsOneWidget);
-    await tapText(t, '가봤어요');
+    await tapText(t, '가봤나요?');
+    expect(find.text('가봤어요'), findsOneWidget);
     expect(app.store.places.single.visited, isTrue);
   });
 
@@ -119,7 +122,7 @@ void main() {
   });
 
   testWidgets('지점이 여럿이면 확인을 받고, 고른 지점을 저장한다', (t) async {
-    const full = Place(name: '사아돈카츠 홍대점', address: '서울 마포구 서교동', lat: 37.55, lng: 126.92, placeId: '32', menu: ['우동 8,000원']);
+    const full = Place(name: '사아돈카츠 홍대점', address: '서울 마포구 서교동', lat: 37.55, lng: 126.92, placeId: '32', menu: [MenuItem('우동', price: '8,000원')]);
     final api = FakeApi(starts: [done('a', [branches])], detail: [full]);
     final app = await open(t, api: api);
     await submitLink(t, reel);
@@ -186,12 +189,58 @@ void main() {
   testWidgets('저장함에서 지우고 되돌린다', (t) async {
     final app = await open(t, api: FakeApi(), saved: [noodle, bakery]);
     await tapText(t, '저장함');
-    expect(find.text('가고싶어요 2'), findsOneWidget);
+    expect(find.text('저장한 맛집 2곳'), findsOneWidget);
     await tapText(t, '다라빵집');
+    await t.tap(find.byTooltip('더 보기'));
+    await settle(t);
     await tapText(t, '저장함에서 지우기');
     expect(app.store.places, hasLength(1));
     await tapText(t, '되돌리기');
     expect(app.store.places, hasLength(2));
+  });
+
+  testWidgets('저장함에서 골라 보고, 다녀온 곳은 뒤로 간다', (t) async {
+    final app = await open(t, api: FakeApi(), saved: [noodle, bakery]);
+    await tapText(t, '저장함');
+    expect(find.text('가봤어요'), findsNothing); // 다녀온 곳이 없으면 고를 단추도 없다
+    await app.store.setVisited(noodle.id, true);
+    await settle(t);
+    double x(String name) => t.getTopLeft(find.text(name)).dx;
+    expect(x('다라빵집') < x('가나국수'), isTrue);
+    await tapText(t, '한식');
+    expect((find.text('가나국수').evaluate().length, find.text('다라빵집').evaluate().length), (1, 0));
+    await tapText(t, '카페/디저트');
+    expect(find.text('다라빵집'), findsOneWidget);
+    await tapText(t, '카페/디저트'); // 다시 누르면 전체
+    expect(find.text('가나국수'), findsOneWidget);
+  });
+
+  testWidgets('예전에 저장한 가게는 열 때 메뉴를 새로 받는다', (t) async {
+    const fresh = Place(name: '가나국수', placeId: '1', phone: '02-1', menu: [
+      MenuItem('물국수', price: '8,000원', signature: true),
+      MenuItem('모둠', price: '1원', sizes: [(label: '소', price: '10,000원'), (label: '대', price: '20,000원')]),
+      MenuItem('셋'), MenuItem('넷'), MenuItem('다섯'),
+    ]);
+    final api = FakeApi(detail: [fresh]);
+    final kv = MemoryKeyValue()
+      ..values[PlaceStore.placesKey] = '[{"name":"가나국수","placeId":"1","menu":["비빔국수"],"visited":true}]';
+    final app = await open(t, api: api, stored: kv);
+    await tapText(t, '가나국수');
+    expect(find.text('물국수'), findsOneWidget);
+    expect(find.text('대표'), findsOneWidget);
+    expect(find.text('대 20,000원'), findsOneWidget);
+    expect(find.text('전화'), findsOneWidget);
+    expect(find.text('다섯'), findsNothing);
+    await t.drag(find.byType(CustomScrollView), const Offset(0, -500));
+    await settle(t);
+    await t.tap(find.text('메뉴 1개 더 보기'));
+    await settle(t);
+    expect(find.text('다섯'), findsOneWidget);
+    expect((app.store.places.single.visited, api.asked.length), (true, 1));
+    await t.tap(find.byTooltip('뒤로'));
+    await settle(t);
+    await tapText(t, '가나국수');
+    expect(api.asked, hasLength(1)); // 방금 받았으면 다시 묻지 않는다
   });
 
   testWidgets('복사한 릴스를 권하고, 거절하면 다시 묻지 않는다', (t) async {
@@ -236,5 +285,7 @@ void main() {
     await settle(t);
     await tapText(t, '1곳 저장하기');
     await tapText(t, '저장함');
+    await tapText(t, '다라빵집');
+    expect(find.text('네이버지도에서 보기'), findsOneWidget);
   });
 }

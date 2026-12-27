@@ -20,6 +20,7 @@ import time
 import threading
 from concurrent.futures import ThreadPoolExecutor
 import requests
+from urllib.parse import quote
 from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 from google import genai
@@ -1020,61 +1021,6 @@ def get_coordinates(address: str, name: str = None,
     return None
 
 
-def get_naver_place_rating(place_id: str) -> dict:
-    if not place_id:
-        return {}
-    try:
-        res = requests.get(
-            f"https://map.naver.com/v5/api/sites/summary/{place_id}",
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                "Referer": "https://map.naver.com/",
-            },
-            timeout=8
-        )
-        if res.status_code == 200:
-            data = res.json()
-            visitor = data.get("visitorReview") or {}
-            rating = visitor.get("avgRating")
-            count = visitor.get("count")
-            rating_float = float(rating) if rating else None
-            if rating_float is not None and rating_float <= 0:
-                rating_float = None
-            if rating_float or count:
-                print(f"Rating from API: {rating_float} ({count} reviews)")
-                return {"rating": rating_float,
-                        "review_count": int(count) if count else None}
-    except Exception as e:
-        print(f"Naver Place API error: {e}")
-
-    try:
-        res = requests.get(
-            f"https://m.place.naver.com/place/{place_id}/home",
-            headers={"User-Agent": "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36"},
-            timeout=8
-        )
-        if res.status_code == 200:
-            res.encoding = 'utf-8'
-            text = res.text
-            # 별점: 0보다 큰 값만 채택
-            rating_match = re.search(r'"avgRating"\s*:\s*"?([\d.]+)"?', text)
-            count_match = re.search(r'"visitorReviewCount"\s*:\s*(\d+)', text)
-            if not count_match:
-                count_match = re.search(r'"totalCount"\s*:\s*(\d+)', text)
-            if not count_match:
-                count_match = re.search(r'"count"\s*:\s*(\d+)', text)
-            rating = float(rating_match.group(1)) if rating_match else None
-            if rating is not None and rating <= 0:
-                rating = None
-            count = int(count_match.group(1)) if count_match else None
-            if rating or count:
-                print(f"Rating scraped: {rating} ({count} reviews)")
-                return {"rating": rating, "review_count": count}
-    except Exception as e:
-        print(f"Naver Place scrape error: {e}")
-    return {}
-
-
 _MENU_SKIP = {"서비스", "무료", "기본제공", "기본찬", "무료제공", "서비스제공", "기본서비스"}
 
 def _is_real_menu(name: str) -> bool:
@@ -1089,217 +1035,126 @@ def _clean_menu_name(name: str) -> str:
     name = re.sub(r'\s*(강추|추천|인기|BEST|NEW|신메뉴|대표|히트|HOT|스페셜|특선)!?\s*$', '', name, flags=re.IGNORECASE)
     return name.strip()
 
-def _fmt_menu(name: str, price) -> str:
-    name = _clean_menu_name(name)
-    if price:
-        try:
-            return f"{name} {int(price):,}원"
-        except (ValueError, TypeError):
-            pass
-    return name
+_MENU_SIZE = re.compile(r'\s*[(（\[]?\s*(특대|소|중|대|小|中|大|[SML])\s*[)）\]]\s*$')
+_SIZE_KO = {"小": "소", "中": "중", "大": "대"}
+MENU_LIMIT = 8
+# 네이버 플레이스의 메뉴 사진을 응답에 넣을지. 앱을 새로 내지 않고도 끌 수 있게 둔다.
+MENU_PHOTOS = os.getenv("MENU_PHOTOS", "off").strip().lower() == "on"  # 사진의 권리는 가게나 네이버에 있어 기본은 뺀다
 
 
-def _extract_menus_from_obj(obj) -> list[str]:
-    """JSON 객체(dict/list)에서 메뉴명+가격 리스트 추출. 카테고리 구조 자동 처리."""
-    results: list[str] = []
-
-    def _collect(o, depth=0):
-        if depth > 12 or len(results) >= 4:
-            return
-        if isinstance(o, list):
-            for item in o:
-                _collect(item, depth + 1)
-                if len(results) >= 4:
-                    return
-        elif isinstance(o, dict):
-            name = (o.get('name') or o.get('menuName') or '').strip()
-            if name and _is_real_menu(name):
-                price_raw = o.get('price') or o.get('priceStr') or o.get('priceContent') or ''
-                p_num = re.search(r'\d+', str(price_raw).replace(',', ''))
-                results.append(_fmt_menu(name, p_num.group() if p_num else None))
-                return  # 이름 있는 항목은 더 안 파고듦
-            # 이름 없으면 하위 목록 탐색 (카테고리 노드)
-            for key in ('menus', 'menuList', 'items', 'menuInfo'):
-                sub = o.get(key)
-                if isinstance(sub, (list, dict)):
-                    _collect(sub, depth + 1)
-                    if len(results) >= 4:
-                        return
-
-    _collect(obj)
-    return results
+def _menu_price(raw) -> str | None:
+    """네이버 가격 표기 → 앱에 보일 글자. 구조가 dict 로 바뀌기 전의 숫자·글자도 받는다."""
+    text = str((raw.get("displayText") if isinstance(raw, dict) else raw) or "").strip()
+    if re.fullmatch(r"\d+", text):
+        return f"{int(text):,}원" if int(text) else None
+    return text or None
 
 
-def _parse_next_data_menu(html: str) -> list[str]:
-    """__NEXT_DATA__ JSON에서 대표 메뉴 추출"""
-    m = re.search(r'<script[^>]+id="__NEXT_DATA__"[^>]*>(.*?)</script>', html, re.DOTALL)
-    if not m:
-        print("Menu: __NEXT_DATA__ script tag not found")
-        return []
+def _menu_photo(url) -> str | None:
+    """원본은 한 장에 몇 MB 라 네이버의 축소 주소로 바꾼다."""
+    if not MENU_PHOTOS or not isinstance(url, str) or not re.match(r"https?://[\w.-]+\.pstatic\.net/", url):
+        return None
+    return "https://search.pstatic.net/common/?autoRotate=true&type=f320_320&src=" + quote(url, safe="")
+
+
+def _menu_items(state: dict) -> list[dict]:
+    """플레이스 상태값에서 메뉴를 뽑는다. 대표 메뉴가 먼저고, 크기만 다른 메뉴는 한 줄로 묶는다."""
+    raw = [v for k, v in state.items()
+           if k.startswith(("PlaceMenuItem:", "Menu:")) and isinstance(v, dict)]
+    picks = {i for k, v in state.items() if k.startswith("PlaceMenuCategory:") and isinstance(v, dict)
+             and v.get("kind") == "recommend" for i in v.get("itemIds") or []}
+    items: dict[str, dict] = {}
+    for m in raw:
+        name = _clean_menu_name(str(m.get("name") or ""))
+        if not _is_real_menu(name):
+            continue
+        size = _MENU_SIZE.search(name)
+        base = name[:size.start()].strip() if size else name
+        if not base:
+            size, base = None, name
+        images = m.get("images") or []
+        first = images[0] if images else None
+        item = {
+            "name": base,
+            "price": _menu_price(m.get("price")),
+            "note": (str(m.get("description") or "").strip()[:80]) or None,
+            "image": _menu_photo(m.get("thumbnailUrl") or (first.get("url") if isinstance(first, dict) else first)),
+            "signature": m.get("id") in picks or "repr" in (m.get("badges") or []) or m.get("recommend") is True,
+            "sizes": [],
+        }
+        if size:
+            item["sizes"].append({"label": _SIZE_KO.get(size[1], size[1]), "price": item["price"]})
+        old = items.get(base)
+        if old is None:
+            items[base] = item
+            continue
+        old["sizes"] += item["sizes"]
+        old["signature"] = old["signature"] or item["signature"]
+        for key in ("price", "note", "image"):
+            old[key] = old[key] or item[key]
+    # 정렬은 순서를 지키므로 같은 조건끼리는 가게가 정한 순서 그대로다.
+    ranked = sorted(items.values(), key=lambda m: (not m["signature"], not m["price"]))
+    for m in ranked:
+        if len(m["sizes"]) < 2:
+            m["sizes"] = []
+    return ranked[:MENU_LIMIT]
+
+
+def _menu_line(item: dict) -> str:
+    """이전 버전 앱이 읽는 '이름 가격' 한 줄."""
+    return " ".join(x for x in (item["name"], item["price"]) if x)
+
+
+def _place_page(html: str, place_id: str) -> dict:
+    """모바일 플레이스 페이지에서 별점·리뷰 수·전화번호·메뉴를 읽는다. 못 읽으면 {}."""
+    at = html.find("__APOLLO_STATE__")
+    if at < 0:
+        return {}
     try:
-        data = json.loads(m.group(1))
+        state, _ = json.JSONDecoder().raw_decode(html[html.index("{", at):])
+    except ValueError as e:
+        print(f"Place page parse error: {type(e).__name__}")
+        return {}
+    base = state.get(f"PlaceDetailBase:{place_id}")
+    if not isinstance(base, dict):
+        return {}
 
-        # 재귀적으로 menus/menuList 배열 노드 찾기
-        def find_menu_root(obj, depth=0):
-            if depth > 12:
-                return None
-            if isinstance(obj, dict):
-                for key in ('menuList', 'menus', 'menuInfo'):
-                    val = obj.get(key)
-                    if isinstance(val, list) and val:
-                        # 직접 메뉴 항목이거나 카테고리 컨테이너
-                        first = val[0] if isinstance(val[0], dict) else {}
-                        if ('name' in first or 'menuName' in first or
-                                'menus' in first or 'menuList' in first):
-                            return val
-                for val in obj.values():
-                    if isinstance(val, (dict, list)):
-                        r = find_menu_root(val, depth + 1)
-                        if r is not None:
-                            return r
-            elif isinstance(obj, list):
-                for item in obj:
-                    if isinstance(item, (dict, list)):
-                        r = find_menu_root(item, depth + 1)
-                        if r is not None:
-                            return r
+    def number(value, kind):
+        try:
+            return kind(value) if kind(value) > 0 else None
+        except (TypeError, ValueError):
             return None
 
-        root = find_menu_root(data)
-        if root is not None:
-            result = _extract_menus_from_obj(root)
-            if result:
-                print(f"Menu from __NEXT_DATA__: {result}")
-                return result
-            print(f"Menu: found menu root but extracted 0 items (root length={len(root)})")
-        else:
-            print("Menu: no menu root found in __NEXT_DATA__")
-    except Exception as e:
-        print(f"NEXT_DATA menu error: {e}")
-    return []
+    return {
+        "rating": number(base.get("visitorReviewsScore"), float),
+        "review_count": number(base.get("visitorReviewsTotal"), int),
+        "phone": base.get("virtualPhone") or base.get("phone") or None,
+        "menu_items": _menu_items(state),
+    }
 
 
-def get_naver_place_menu(place_id: str) -> list[str]:
-    """네이버 플레이스 메뉴탭 상위 4개 (서비스/무료 제외, 가격 포맷 00,000원)"""
+def get_naver_place_page(place_id: str) -> dict:
+    """{rating, review_count, phone, menu_items}. 조회하지 못하면 {}."""
     if not place_id:
-        return []
-
-    mobile_headers = {
+        return {}
+    headers = {
         "User-Agent": "Mozilla/5.0 (Linux; Android 13; SM-S908N) AppleWebKit/537.36 "
                       "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
         "Referer": "https://map.naver.com/",
         "Accept-Language": "ko-KR,ko;q=0.9",
     }
-    pc_headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                      "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        "Referer": "https://map.naver.com/",
-        "Accept-Language": "ko-KR,ko;q=0.9",
-    }
-
-    def _parse_apollo_menus(html: str) -> list[str]:
-        """__APOLLO_STATE__에서 Menu:{place_id}_{n} 키로 메뉴 추출"""
-        apollo_idx = html.find('__APOLLO_STATE__')
-        if apollo_idx < 0:
-            return []
+    for kind in ("restaurant", "place"):
         try:
-            start = html.index('{', apollo_idx)
-            depth = 0
-            for ci, ch in enumerate(html[start:], start):
-                if ch == '{': depth += 1
-                elif ch == '}':
-                    depth -= 1
-                    if depth == 0: break
-            apollo = json.loads(html[start:ci+1])
-        except Exception as e:
-            print(f"Apollo parse error: {e}")
-            return []
-        prefix = f'Menu:{place_id}_'
-        entries = []
-        for k, v in apollo.items():
-            if k.startswith(prefix):
-                try:
-                    entries.append((int(k[len(prefix):]), v))
-                except ValueError:
-                    pass
-        entries.sort(key=lambda x: x[0])
-        with_price: list[str] = []
-        without_price: list[str] = []
-        for _, m in entries:
-            n = (m.get('name') or '').strip()
-            if n and _is_real_menu(n):
-                formatted = _fmt_menu(n, m.get('price'))
-                if m.get('price'):
-                    with_price.append(formatted)
-                else:
-                    without_price.append(formatted)
-        combined = with_price + without_price
-        return combined[:5]
-
-    # 1. 모바일 메뉴 페이지 → __APOLLO_STATE__ 파싱
-    pages = [
-        (f"https://m.place.naver.com/restaurant/{place_id}/menu/foods", mobile_headers),
-        (f"https://pcmap.place.naver.com/restaurant/{place_id}/menu/foods", pc_headers),
-        (f"https://m.place.naver.com/place/{place_id}/menu", mobile_headers),
-    ]
-    for url, hdrs in pages:
-        try:
-            res = requests.get(url, headers=hdrs, timeout=8)
-            print(f"Menu page {url}: HTTP {res.status_code}")
-            if res.status_code != 200:
-                continue
-            res.encoding = 'utf-8'
-            menus = _parse_apollo_menus(res.text)
-            if menus:
-                print(f"Menu from Apollo ({url}): {menus}")
-                return menus
-            # 정규식 폴백: "name":"메뉴명" + "price":"가격" 패턴
-            pairs = re.findall(
-                r'"(?:name|menuName)"\s*:\s*"([^"]{1,40})"(?:(?!"name")[^}]){0,300}'
-                r'"price(?:Str|Content)?"\s*:\s*"?(\d[\d,]*)"?',
-                res.text)
-            if pairs:
-                menus = [_fmt_menu(n, p.replace(',', '')) for n, p in pairs
-                         if _is_real_menu(n)][:4]
-                if menus:
-                    print(f"Menu from regex ({url}): {menus}")
-                    return menus
-        except Exception as e:
-            print(f"Menu page error ({url}): {e}")
-
-    # 2. summary API (카테고리 구조 포함 처리)
-    try:
-        res = requests.get(
-            f"https://map.naver.com/v5/api/sites/summary/{place_id}",
-            headers=pc_headers, timeout=8
-        )
-        print(f"Summary API: HTTP {res.status_code}")
-        if res.status_code == 200:
-            data = res.json()
-            raw = data.get("menus", [])
-            menus: list[str] = []
-            for item in raw:
-                if not isinstance(item, dict):
-                    continue
-                n = item.get("name", "").strip()
-                if n and _is_real_menu(n):
-                    menus.append(_fmt_menu(n, item.get("price")))
-                elif "menus" in item:  # 카테고리 → 하위 메뉴
-                    for sub in item.get("menus", []):
-                        if not isinstance(sub, dict):
-                            continue
-                        sn = sub.get("name", "").strip()
-                        if sn and _is_real_menu(sn):
-                            menus.append(_fmt_menu(sn, sub.get("price")))
-                if len(menus) >= 4:
-                    break
-            if menus:
-                result = menus[:4]
-                print(f"Menu from summary API: {result}")
-                return result
-    except Exception as e:
-        print(f"Menu summary error: {e}")
-    return []
+            res = requests.get(f"https://m.place.naver.com/{kind}/{place_id}/home", headers=headers, timeout=8)
+        except requests.RequestException as e:
+            print(f"Place page error: {type(e).__name__}")
+            continue
+        res.encoding = "utf-8"
+        page = _place_page(res.text, place_id) if res.status_code == 200 else {}
+        print(f"Place page {kind}: HTTP {res.status_code}, menu={len(page.get('menu_items', []))}, rating={page.get('rating')}")
+        if page:
+            return page
+    return {}
 
 
 # ── 블로그 리뷰 AI 요약 ───────────────────────────────────────────────────────────
@@ -1501,7 +1356,7 @@ def debug_search(req: DebugSearchRequest):
         )
         if pid:
             result["place_id"] = pid
-    menus = get_naver_place_menu(result["place_id"]) if result and result.get("place_id") else []
+    menus = get_naver_place_page(result["place_id"]).get("menu_items", []) if result and result.get("place_id") else []
     return {"input": req.model_dump(), "result": result, "menus": menus}
 
 
@@ -1559,7 +1414,7 @@ def get_review_summary(request: ReviewRequest):
 
 def debug_menu(place_id: str):
     """메뉴 파싱 디버그용"""
-    menus = get_naver_place_menu(place_id)
+    menus = get_naver_place_page(place_id).get("menu_items", [])
     return {"place_id": place_id, "menus": menus}
 
 
@@ -1701,11 +1556,12 @@ def _match_place(restaurant: dict, user_lat: float | None, user_lng: float | Non
 def _with_details(restaurant: dict, coords: dict | None, match: dict) -> dict:
     """별점과 대표메뉴를 채워 응답 항목 하나를 만든다."""
     if coords and coords.get("place_id"):
-        coords.update(get_naver_place_rating(coords["place_id"]))
-        # 네이버 대표메뉴 항상 우선 사용 (캡션 메뉴 덮어씀)
-        naver_menu = get_naver_place_menu(coords["place_id"])
-        if naver_menu:
-            restaurant["menu"] = naver_menu
+        page = get_naver_place_page(coords["place_id"])
+        coords.update({k: page.get(k) for k in ("rating", "review_count", "phone")})
+        # 네이버 메뉴가 있으면 캡션에서 읽은 메뉴 대신 쓴다
+        if page.get("menu_items"):
+            restaurant["menu_items"] = page["menu_items"]
+            restaurant["menu"] = [_menu_line(m) for m in page["menu_items"]]
     print(f"  {restaurant.get('name')} → match={match['confidence']}, cat={restaurant.get('category')}, menu={len(restaurant.get('menu', []))}")
     return {"data": restaurant, "coordinates": coords, "match": match}
 

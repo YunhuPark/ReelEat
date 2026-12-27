@@ -42,8 +42,8 @@ def _stub_pipeline(monkeypatch, restaurants=None, caption="매장명: 태연반�
     monkeypatch.setattr(main, "extract_frames_from_video", lambda url: [])
     monkeypatch.setattr(main, "get_coordinates", lambda *a, **k: {
         "lat": 37.9, "lng": 127.1, "name": "태연반점", "place_id": "123"})
-    monkeypatch.setattr(main, "get_naver_place_rating", lambda pid: {"rating": 4.4, "review_count": 10})
-    monkeypatch.setattr(main, "get_naver_place_menu", lambda pid: ["짬짜면 13,000원"])
+    monkeypatch.setattr(main, "get_naver_place_page", lambda pid: {"rating": 4.4, "review_count": 10, "phone": "02-000-0000",
+                        "menu_items": [{"name": "짬짜면", "price": "13,000원"}]})
 
 
 def _states(view):

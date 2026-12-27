@@ -21,17 +21,22 @@ class DemoReelApi implements ReelApi {
     Place(
       name: '가나돈카츠 연남점', category: '일식', address: '서울 마포구 연남동 (예시)',
       lat: 37.5627, lng: 126.9255, placeId: 'demo-1', rating: 4.5, reviewCount: 812,
-      menu: ['로스카츠 12,000원', '히레카츠 13,000원', '모둠카츠 16,000원'],
+      kind: '돈가스', phone: '02-000-0000',
+      menu: [
+        MenuItem('로스카츠', price: '12,000원', note: '두툼한 등심', signature: true),
+        MenuItem('히레카츠', price: '13,000원'),
+        MenuItem('모둠카츠', price: '16,000원', sizes: [(label: '소', price: '16,000원'), (label: '대', price: '29,000원')]),
+      ],
     ),
     Place(
       name: '다라마베이커리', category: '카페/디저트', address: '서울 성동구 성수동 (예시)',
       lat: 37.5446, lng: 127.0557, placeId: 'demo-2', rating: 4.6, reviewCount: 1203,
-      menu: ['소금빵 3,500원', '크림치즈 바게트 6,800원'],
+      menu: [MenuItem('소금빵', price: '3,500원', signature: true), MenuItem('크림치즈 바게트', price: '6,800원')],
     ),
     Place(
       name: '바사식당 연남점', category: '한식', address: '서울 마포구 연남동 (예시)',
       lat: 37.5640, lng: 126.9231, placeId: 'demo-3', rating: 4.3, reviewCount: 356,
-      menu: ['김치찌개 9,000원'],
+      menu: [MenuItem('김치찌개', price: '9,000원')],
       match: PlaceMatch(level: MatchLevel.unsure, reason: 'branches', name: '바사식당', area: '마포', candidates: _branches),
     ),
     Place(name: '아자떡볶이', category: '분식', address: '망원동',

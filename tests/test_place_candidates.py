@@ -29,8 +29,8 @@ def _isolate(monkeypatch):
     monkeypatch.setattr(main, "get_city_from_gps", lambda lat, lng: None)
     monkeypatch.setattr(main, "get_naver_place_id_by_search", lambda *a, **k: None)
     monkeypatch.setattr(main, "nominatim_search", lambda q: None)
-    monkeypatch.setattr(main, "get_naver_place_rating", lambda pid: {"rating": 4.5, "review_count": 9})
-    monkeypatch.setattr(main, "get_naver_place_menu", lambda pid: ["로스카츠 12,000원"])
+    monkeypatch.setattr(main, "get_naver_place_page", lambda pid: {"rating": 4.5, "review_count": 9, "phone": "02-000-0000",
+                        "menu_items": [{"name": "로스카츠", "price": "12,000원"}]})
     monkeypatch.setattr(main, "API_TOKEN", "")
     monkeypatch.setattr(main, "RATE_LIMIT_PER_MINUTE", 1000)
     main._rate_buckets.clear()

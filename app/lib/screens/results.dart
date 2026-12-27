@@ -175,7 +175,7 @@ class _ResultCard extends StatelessWidget {
     final meta = check ? [?place.category, '위치 확인 필요'].join(' · ') : placeMeta(place, km: km);
     final facts = check
         ? ''
-        : [?ratingText(place), if (place.menu.isNotEmpty) place.menu.first].join(' · ');
+        : [?ratingText(place), if (place.menu.firstOrNull case final m?) [m.name, ?m.price].join(' ')].join(' · ');
     return Semantics(
       checked: check ? null : picked,
       button: check ? true : null,
