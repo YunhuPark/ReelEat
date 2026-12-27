@@ -289,7 +289,7 @@ def get_reel_info(url: str) -> tuple[str | None, str | None, str | None]:
                     if thumbs:
                         thumbnail_url = thumbs[-1].get('url')
 
-                print(f"Text len={len(text)}, geotag={location_tag}, thumb={'yes' if thumbnail_url else 'no'}")
+                print(f"Text len={len(text)}, geotag={'yes' if location_tag else 'no'}, thumb={'yes' if thumbnail_url else 'no'}")
                 return text, location_tag or None, thumbnail_url or None
         except Exception as e:
             print(f"yt-dlp error ({label}): {e}")
@@ -357,7 +357,7 @@ Return JSON:
         for attempt in range(2):
             try:
                 response = client.models.generate_content(model=model, contents=prompt)
-                print(f"Gemini ({model}): {response.text[:200]}")
+                print(f"Gemini ({model}): {len(response.text or '')} chars")
                 return _parse_gemini_json(response.text)
             except Exception as e:
                 err = str(e)
@@ -477,7 +477,7 @@ JSON만 반환: {"name":"...","location":"...","menu":[...],"category":"..."}
         for model in GEMINI_MODELS:
             try:
                 response = client.models.generate_content(model=model, contents=contents)
-                print(f"Frame analysis ({model}): {response.text[:200]}")
+                print(f"Frame analysis ({model}): {len(response.text or '')} chars")
                 content = response.text.replace("```json", "").replace("```", "").strip()
                 start = content.find('{')
                 end = content.rfind('}')
@@ -521,10 +521,10 @@ def _naver_search_items(query: str, display: int = 5) -> list:
                 time.sleep(2)
                 break
             else:
-                print(f"Naver search HTTP {res.status_code} ({query})")
+                print(f"Naver search HTTP {res.status_code}")
                 break
         except Exception as e:
-            print(f"Naver search error ({query}, start={start}): {e}")
+            print(f"Naver search error (start={start}): {type(e).__name__}")  # 오류 문구의 주소에 검색어가 들어 있다
             break
     return all_items
 
@@ -723,7 +723,7 @@ def naver_local_search_best(name: str, location: str = None,
         {**{k: spot[k] for k in _CANDIDATE_KEYS}, "location_match": hit}
         for spot, hit in zip(spots, in_area)
     ])
-    print(f"Naver match: {best['name']} ({len(ranked)} found, {reason or 'sure'})")
+    print(f"Naver match: {len(ranked)} found, {reason or 'sure'}")
     return best
 
 
@@ -763,7 +763,7 @@ def nominatim_search(query: str) -> dict | None:
                     "naver_category": None, "category": None,
                 }
     except Exception as e:
-        print(f"Nominatim error: {e}")
+        print(f"Nominatim error: {type(e).__name__}")  # 오류 문구의 주소에 검색어가 들어 있다
     return None
 
 
@@ -800,13 +800,13 @@ h1{font-size:26px;line-height:1.3}h2{font-size:19px;margin-top:36px}a{color:#9a3
 table{border-collapse:collapse;width:100%}th,td{border:1px solid #d6d3ce;padding:8px 10px;text-align:left;vertical-align:top}</style>
 </head><body>
 <h1>ReelEat 개인정보처리방침</h1>
-<p>시행일: 2026년 12월 26일</p>
+<p>시행일: 2026년 12월 27일</p>
 <p>ReelEat은 인스타그램 릴스에 나온 가게를 찾아 휴대폰에 저장하는 앱입니다. 회원 가입이 없고, 광고나 이용 분석 도구를 쓰지 않으며, 개인정보를 팔지 않습니다.</p>
 <h2>서버로 보내는 정보</h2>
 <table>
 <tr><th>정보</th><th>언제, 왜</th><th>보관</th></tr>
 <tr><td>릴스 주소</td><td>분석을 누르거나 공유했을 때, 릴스에서 가게를 찾으려고</td><td>찾은 결과는 서버 메모리에 최대 24시간, 주소는 서버 기록에 최대 30일</td></tr>
-<tr><td>직접 적은 가게 이름</td><td>이름으로 찾기를 눌렀을 때, 지도에서 찾으려고</td><td>서버 기록에 최대 30일</td></tr>
+<tr><td>직접 적은 가게 이름</td><td>이름으로 찾기를 눌렀을 때, 지도에서 찾으려고</td><td>저장하지 않음</td></tr>
 <tr><td>위치 (허용한 경우만)</td><td>분석하거나 이름으로 찾을 때, 가까운 지점을 먼저 보여주려고</td><td>저장하지 않음</td></tr>
 <tr><td>IP 주소, 앱·기기 종류</td><td>서버에 연결할 때 자동으로, 과도한 호출을 막고 오류를 고치려고</td><td>서버 기록에 최대 30일</td></tr>
 </table>
@@ -938,7 +938,7 @@ def _extract_reel_restaurants(request: AnalysisRequest, progress=_no_progress) -
 
     hashtag_location = _extract_location_from_hashtags(text_content)
     if hashtag_location:
-        print(f"Hashtag location hint: {hashtag_location}")
+        print("Hashtag location hint: found")
     progress("caption")
     analysis_result = analyze_text_with_gemini(text_content, location_hint=hashtag_location)
     if not isinstance(analysis_result, dict):
@@ -1027,7 +1027,7 @@ def _match_place(restaurant: dict, user_lat: float | None, user_lng: float | Non
 
 def _entry(restaurant: dict, coords: dict | None, match: dict) -> dict:
     """응답의 restaurants[] 항목 하나."""
-    print(f"  {restaurant.get('name')} → match={match['confidence']}, cat={restaurant.get('category')}")
+    print(f"  match={match['confidence']}")  # 가게 이름·업종은 기록에 남기지 않는다. (/privacy 에 적은 약속)
     return {"data": restaurant, "coordinates": coords, "match": match}
 
 
