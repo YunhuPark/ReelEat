@@ -84,7 +84,7 @@ void main() {
     expect(app.store.pending, isEmpty);
 
     await tapText(t, '가나국수');
-    expect(find.text('네이버지도에서 위치·메뉴 보기'), findsOneWidget);
+    expect(find.text('네이버 지도에서 보기'), findsOneWidget);
     expect(find.text('서울 마포구'), findsOneWidget);
     expect(find.text('주소 복사'), findsOneWidget);
     await tapText(t, '가봤나요?');
@@ -243,6 +243,6 @@ void main() {
     await tapText(t, '1곳 저장하기');
     await tapText(t, '저장함');
     await tapText(t, '다라빵집');
-    expect(find.text('네이버지도에서 위치·메뉴 보기'), findsOneWidget);
+    expect(find.text('네이버 지도에서 보기'), findsOneWidget);
   });
 }

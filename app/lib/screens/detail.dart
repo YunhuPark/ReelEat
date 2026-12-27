@@ -98,7 +98,7 @@ class _DetailScreenState extends State<DetailScreen> {
                   child: FilledButton.icon(
                     onPressed: () => _launch(DetailScreen.mapUri(p)),
                     icon: const Icon(Icons.map_outlined),
-                    label: const Text('네이버지도에서 위치·메뉴 보기'),
+                    label: const Text('네이버 지도에서 보기'),
                   ),
                 ),
               ),
