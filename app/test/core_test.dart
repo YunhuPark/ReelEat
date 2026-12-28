@@ -5,8 +5,8 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:reeleat/core/api.dart';
 import 'package:reeleat/core/models.dart';
+import 'package:reeleat/core/naver_map.dart';
 import 'package:reeleat/core/reel_link.dart';
-import 'package:reeleat/screens/detail.dart';
 import 'package:reeleat/ui/parts.dart';
 
 import 'fakes.dart';
@@ -112,6 +112,22 @@ void main() {
     expect(jsonDecode(seen.body), {'url': reel, 'user_lat': 1, 'user_lng': 2});
   });
 
+  test('이름으로 찾을 때 릴스에서 읽은 지역도 보낸다', () async {
+    final sent = <Object?>[];
+    final api = HttpReelApi('http://server', client: MockClient((r) async {
+      sent.add((jsonDecode(r.body) as Map)..removeWhere((k, v) => v == null));
+      return json({'success': true, 'restaurants': <Object>[]}, 200);
+    }));
+    await api.lookup('백산식당', area: '경남 김해시');
+    await api.lookup('백산식당', area: '가' * 90);
+    await api.lookup('백산식당');
+    expect(sent, [
+      {'name': '백산식당', 'location': '경남 김해시'},
+      {'name': '백산식당', 'location': '가' * 80},
+      {'name': '백산식당'},
+    ]);
+  });
+
   test('연결 실패와 JSON 이 아닌 답도 ApiError 로 바꾼다', () async {
     ReelApi api(MockClientHandler h) => HttpReelApi('http://server', client: MockClient(h));
     await expectLater(api((_) async => throw http.ClientException('x')).getJob('j', url: reel),
@@ -128,11 +144,15 @@ void main() {
 
   test('네이버지도는 이름과 길 번호까지로 찾는다', () {
     String query(String? address) =>
-        DetailScreen.mapUri(Place(name: '풍덩', address: address)).pathSegments.last;
+        NaverMap.webUri(Place(name: '풍덩', address: address)).pathSegments.last;
     expect(query('경상남도 김해시 장유로334번길 30 1층 (대청동)'), '풍덩 경상남도 김해시 장유로334번길 30');
     expect(query('서울특별시 중구 창경궁로 62-29 우래옥'), '풍덩 서울특별시 중구 창경궁로 62-29');
     expect(query('서울 구로구 디지털로 300'), '풍덩 서울 구로구 디지털로 300');
     expect((query('연남동'), query(null)), ('풍덩 연남동', '풍덩'));
+    final app = NaverMap.appUri(const Place(name: '풍덩 & 국수', address: '연남동'));
+    expect(app.toString(), startsWith('nmap://search?query=%ED'));
+    expect(app.toString(), isNot(contains('+')));
+    expect(app.queryParameters, {'query': '풍덩 & 국수 연남동', 'appname': 'com.reeleat.reeleat'});
   });
 
   test('예전에 저장한 가게를 읽고, 네이버에서 받은 메뉴와 별점은 버린다', () {

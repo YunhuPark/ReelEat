@@ -19,11 +19,12 @@ def _isolate(monkeypatch):
 
 def test_lookup_returns_same_item_shape_as_analyze(monkeypatch):
     seen = {}
-    def coordinates(location, name=None, user_lat=None, user_lng=None):
+    def coordinates(name, location=None, user_lat=None, user_lng=None, nationwide=False):
+        assert nationwide
         seen.update(location=location, name=name, user_lat=user_lat, user_lng=user_lng)
         return {"lat": 37.5, "lng": 126.9, "name": "가나돈카츠 연남점", "category": "일식",
                 "full_address": "서울 마포구"}
-    monkeypatch.setattr(main, "get_coordinates", coordinates)
+    monkeypatch.setattr(main, "naver_local_search_best", coordinates)
     body = TestClient(main.app).post("/places/lookup", json={
         "name": " 가나돈카츠 ", "location": "연남", "user_lat": 37.56, "user_lng": 126.92}).json()
     assert seen == {"location": "연남", "name": "가나돈카츠", "user_lat": 37.56, "user_lng": 126.92}
@@ -35,7 +36,7 @@ def test_lookup_returns_same_item_shape_as_analyze(monkeypatch):
 
 
 def test_lookup_miss_has_its_own_code(monkeypatch):
-    monkeypatch.setattr(main, "get_coordinates", lambda *a, **k: None)
+    monkeypatch.setattr(main, "naver_local_search_best", lambda *a, **k: None)
     client = TestClient(main.app)
     assert client.post("/places/lookup", json={"name": "없는집"}).json()["code"] == "place_not_found"
     assert client.post("/places/lookup", json={"name": "  "}).json()["code"] == "place_not_found"

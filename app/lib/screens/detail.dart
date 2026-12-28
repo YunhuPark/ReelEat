@@ -8,6 +8,7 @@ import '../app.dart';
 import '../core/api.dart' show LatLng;
 import '../core/device.dart';
 import '../core/models.dart';
+import '../core/naver_map.dart';
 import '../tactile/hero_card.dart';
 import '../ui/parts.dart';
 import '../ui/theme.dart';
@@ -25,14 +26,6 @@ class DetailScreen extends StatefulWidget {
   final String heroTag;
   final LatLng? here;
 
-  /// 층과 건물 이름까지 넣으면 지도 검색이 못 찾을 수 있어, 길 번호까지만 쓴다.
-  static Uri mapUri(Place p) {
-    final address = p.address;
-    final road = address == null ? null : RegExp(r'^.*?(?:로|길)\s+\d+(?:-\d+)?').stringMatch(address);
-    return Uri(
-        scheme: 'https', host: 'map.naver.com', pathSegments: ['p', 'search', [p.name, ?road ?? address].join(' ')]);
-  }
-
   @override
   State<DetailScreen> createState() => _DetailScreenState();
 }
@@ -49,6 +42,11 @@ class _DetailScreenState extends State<DetailScreen> {
       ok = false;
     }
     if (!ok) messenger.showSnackBar(const SnackBar(content: Text('링크를 열지 못했어요')));
+  }
+
+  Future<void> _openMap(Place p) async {
+    final messenger = ScaffoldMessenger.of(context);
+    if (!await NaverMap.open(p)) messenger.showSnackBar(const SnackBar(content: Text('네이버 지도를 열지 못했어요')));
   }
 
   Future<void> _copyAddress(String address) async {
@@ -96,9 +94,9 @@ class _DetailScreenState extends State<DetailScreen> {
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
                   child: FilledButton.icon(
-                    onPressed: () => _launch(DetailScreen.mapUri(p)),
+                    onPressed: () => _openMap(p),
                     icon: const Icon(Icons.map_outlined),
-                    label: const Text('네이버 지도에서 보기'),
+                    label: const Text('네이버 지도에서 보기 · 저장'),
                   ),
                 ),
               ),

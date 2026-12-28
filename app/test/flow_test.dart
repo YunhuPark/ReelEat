@@ -84,7 +84,7 @@ void main() {
     expect(app.store.pending, isEmpty);
 
     await tapText(t, '가나국수');
-    expect(find.text('네이버 지도에서 보기'), findsOneWidget);
+    expect(find.text('네이버 지도에서 보기 · 저장'), findsOneWidget);
     expect(find.text('서울 마포구'), findsOneWidget);
     expect(find.text('주소 복사'), findsOneWidget);
     await tapText(t, '가봤나요?');
@@ -222,6 +222,18 @@ void main() {
     expect(find.text('1곳을 저장했어요'), findsOneWidget);
     expect(app.store.places, hasLength(1));
     expect(calls, isNot(contains('SystemNavigator.pop')));
+
+    // 네이버 지도 앱이 없는 휴대폰에서는 웹으로 연다
+    final opened = <String>[];
+    const launcher = MethodChannel('plugins.flutter.io/url_launcher');
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(launcher, (c) async {
+      final url = (c.arguments as Map)['url'] as String;
+      opened.add(Uri.parse(url).scheme);
+      return url.startsWith('https');
+    });
+    addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(launcher, null));
+    await tapText(t, '네이버 지도에도 저장');
+    expect(opened, ['nmap', 'https']);
     await tapText(t, '인스타로 돌아가기');
     expect(calls, contains('SystemNavigator.pop'));
   });
@@ -243,6 +255,6 @@ void main() {
     await tapText(t, '1곳 저장하기');
     await tapText(t, '저장함');
     await tapText(t, '다라빵집');
-    expect(find.text('네이버 지도에서 보기'), findsOneWidget);
+    expect(find.text('네이버 지도에서 보기 · 저장'), findsOneWidget);
   });
 }

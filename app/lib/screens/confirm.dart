@@ -72,7 +72,9 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
     var found = const <Place>[];
     String? failure;
     try {
-      found = await AppScope.of(context).api.lookup(name, at: widget.here, reelUrl: widget.place.reelUrl);
+      found = await AppScope.of(context)
+          .api
+          .lookup(name, area: widget.place.match?.area, at: widget.here, reelUrl: widget.place.reelUrl);
       if (found.isEmpty) failure = '그 이름의 가게를 찾지 못했어요.';
     } on ApiError catch (e) {
       failure = e.message;
