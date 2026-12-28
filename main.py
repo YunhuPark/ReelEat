@@ -691,7 +691,43 @@ def _location_hits(item: dict, tokens: list[str]) -> int:
     return sum(1 for t in tokens if t in text or _PROVINCES.get(t, t) in text)
 
 
+def _search_areas(location: str | None) -> list[str]:
+    """긴 주소로 못 찾았을 때 이름에 붙일 짧은 지역, 좁은 것부터 둘까지.
+    '경남 김해시 장유동 율하뜰천길 12' → ['장유', '김해']"""
+    if is_vague_location(location):
+        return []
+    words = [w for w in re.findall(r'[가-힣]+(?![가-힣]*\d)', re.sub(r'\S*\d\S*', ' ', location))
+             if len(w) >= 2 and not re.search(r'(로|길|도)$', w) and w not in _PROVINCES]
+    named = [w for w in words if len(w) >= 3 and re.search(r'[시군구읍면동리]$', w)]
+    areas = [t for w in reversed(named or words[:2]) for t in _location_tokens(w)]
+    return list(dict.fromkeys(areas))[:2]
+
+
+def _road_address(text: str | None) -> str | None:
+    """도로명과 건물 번호만. '경남 김해시 율하뜰천길 12 1층' → '율하뜰천길12'"""
+    found = re.search(r'([가-힣0-9]+(?:로|길))\s*(\d+(?:-\d+)?)(?![\d가-힣])', _plain(text))
+    return found and found[1] + found[2]
+
+
+def _without_branch(name: str) -> str | None:
+    """'백산식당 장유율하점' → '백산식당'. 지도에는 지점 이름 없이 올라 있기도 하다."""
+    words = name.split()
+    return " ".join(words[:-1]) if len(words) > 1 and re.search(r'[가-힣]점$', words[-1]) else None
+
+
+_NATIONWIDE = ("서울", "경기", "인천", "부산", "대구", "대전", "광주", "울산", "세종",
+               "강원", "충북", "충남", "전북", "전남", "경북", "경남", "제주")
+
+
+def _search_nationwide(name: str, areas: list[str]) -> list:
+    """네이버는 이름만 넣으면 엉뚱한 가게를 다섯 곳까지만 준다. 지역을 하나씩 붙여 찾은 결과를 모은다."""
+    queries = [name] + [f"{name} {area}" for area in dict.fromkeys((*areas, *_NATIONWIDE))]
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        return [item for items in pool.map(_naver_search_items, queries) for item in items]
+
+
 MAX_CANDIDATES = 5
+MAX_LISTED = 20
 _CANDIDATE_KEYS = ("name", "full_address", "lat", "lng", "category")
 
 
@@ -708,36 +744,59 @@ def _match_info(reason: str | None = None, candidates: list | None = None) -> di
 
 def naver_local_search_best(name: str, location: str = None,
                             user_lat: float = None, user_lng: float = None,
-                            only_with_area: bool = False) -> dict | None:
+                            only_with_area: bool = False, nationwide: bool = False) -> dict | None:
     """이름이 맞는 지점 가운데 가장 그럴듯한 곳. 확실한 정도와 다른 후보는 match 에 담는다.
 
     릴스에 나온 지역이 먼저, 그다음이 사용자와의 거리다.
     only_with_area: 지역을 넣은 검색에서 나온 것만 믿는다. (이름만으로 다시 찾지 않는다)
+    nationwide: 전국에서 같은 이름의 가게를 모아 후보로 준다. 검색을 스무 번쯤 하므로 필요할 때만 쓴다.
     """
     if not name:
         return None
     has_gps = user_lat is not None and user_lng is not None
     vague = is_vague_location(location)
+    city = get_city_from_gps(user_lat, user_lng) if has_gps and (vague or nationwide) else None
+    base = _without_branch(name)
+    renamed = False
 
     queries = [name]
-    if not vague:
+    if nationwide:
+        queries = []
+    elif not vague:
         queries.insert(0, f"{name} {location}")
         if only_with_area:
             queries = queries[:1]
-    elif has_gps:
-        city = get_city_from_gps(user_lat, user_lng)
-        if city:
-            queries.insert(0, f"{name} {city}")
+    elif city:
+        queries.insert(0, f"{name} {city}")
 
     found, exact, query = [], False, name
     for query in queries:
         found, exact = _same_name_items(_naver_search_items(query, display=10), name)
         if found:
             break
-    if not found:
-        return None
 
     tokens = _location_tokens(location)
+    if nationwide:
+        areas = _search_areas(location) + ([city] if city else [])
+        for shop in filter(None, (name, base)):
+            found, exact = _same_name_items(_search_nationwide(shop, areas), shop)
+            if found:
+                renamed = shop != name
+                break
+    elif not found and not only_with_area:
+        # 네이버는 검색어가 길거나 지점 이름이 다르면 아무것도 안 준다. 지역을 줄이고, 지점 이름도 떼어 본다.
+        shorter = [(n, a) for n in (name, base) if n for a in _search_areas(location)]
+        for shop, area in shorter:
+            query = f"{shop} {area}"
+            if query in queries:
+                continue
+            found, exact = _same_name_items(_naver_search_items(query, display=10), shop)
+            found = [it for it in found if _location_hits(it, [area])]
+            if found:
+                renamed = shop != name
+                break
+    if not found:
+        return None
 
     def order(item):
         distance = 0.0  # 내 위치를 모르면 네이버가 준 순서를 지킨다
@@ -747,23 +806,28 @@ def naver_local_search_best(name: str, location: str = None,
                                         int(item["mapy"]) / 1e7, int(item["mapx"]) / 1e7)
             except (KeyError, TypeError, ValueError):
                 distance = 9999.0
-        return -_location_hits(item, tokens), distance
+        return -_location_hits(item, tokens), nationwide and not _name_key(item["title"]).startswith(key), distance
 
+    key = _name_key(base if renamed else name)
+    road = _road_address(location)
+    at_address = [it for it in found if road and _road_address(it.get("roadAddress")) == road]
+    if renamed and len(at_address) == 1:
+        found, renamed = at_address, False  # 지점 이름은 달라도 주소가 같으면 그 가게다
     ranked = sorted(found, key=order)
     in_area = [bool(tokens) and _location_hits(it, tokens) == len(tokens) for it in ranked]
 
     reason = None
-    if not exact:
+    if not exact or (renamed and len(ranked) == 1):
         reason = "similar_name"
     elif len(ranked) == 1:
         # 지역을 넣은 검색에는 없고 이름만으로 나왔는데, 그 지역도 아니다
-        if tokens and query == name and _location_hits(ranked[0], tokens) == 0:
+        if tokens and (nationwide or query == name) and _location_hits(ranked[0], tokens) == 0:
             reason = "other_area"
     elif sum(in_area) != 1 and not (location and vague and has_gps):
         # "전국 매장"이라고 적힌 릴스는 가까운 지점이면 된다. 그 밖에는 어느 지점인지 모른다.
         reason = "branches"
 
-    spots = [_item_to_dict(it) for it in ranked[:MAX_CANDIDATES]]
+    spots = [_item_to_dict(it) for it in ranked[:MAX_LISTED if nationwide else MAX_CANDIDATES]]
     best = dict(spots[0])
     best["match"] = _match_info(reason, [
         {**{k: spot[k] for k in _CANDIDATE_KEYS}, "location_match": hit}
@@ -815,9 +879,10 @@ def nominatim_search(query: str) -> dict | None:
 
 def get_coordinates(address: str, name: str = None,
                     user_lat: float = None, user_lng: float = None) -> dict | None:
-    # 1) Naver Local Search API
+    # 1) Naver Local Search API. 못 찾으면 전국에서 같은 이름을 찾아 사용자가 고르게 한다.
     if name:
-        result = naver_local_search_best(name, address, user_lat, user_lng)
+        result = (naver_local_search_best(name, address, user_lat, user_lng)
+                  or naver_local_search_best(name, address, user_lat, user_lng, nationwide=True))
         if result:
             return result
 
@@ -852,7 +917,7 @@ table{border-collapse:collapse;width:100%}th,td{border:1px solid #d6d3ce;padding
 <table>
 <tr><th>정보</th><th>언제, 왜</th><th>보관</th></tr>
 <tr><td>릴스 주소</td><td>분석을 누르거나 공유했을 때, 릴스에서 가게를 찾으려고</td><td>찾은 결과는 서버 메모리에 최대 24시간, 주소는 서버 기록에 최대 30일</td></tr>
-<tr><td>직접 적은 가게 이름</td><td>이름으로 찾기를 눌렀을 때, 지도에서 찾으려고</td><td>저장하지 않음</td></tr>
+<tr><td>직접 적은 가게 이름과 릴스에서 읽은 지역</td><td>이름으로 찾기를 눌렀을 때, 지도에서 찾으려고</td><td>저장하지 않음</td></tr>
 <tr><td>위치 (허용한 경우만)</td><td>분석하거나 이름으로 찾을 때, 가까운 지점을 먼저 보여주려고</td><td>저장하지 않음</td></tr>
 <tr><td>IP 주소, 앱·기기 종류</td><td>서버에 연결할 때 자동으로, 과도한 호출을 막고 오류를 고치려고</td><td>서버 기록에 최대 30일</td></tr>
 </table>
@@ -1117,22 +1182,25 @@ def lookup_place(request: PlaceLookupRequest):
         return error_body("place_not_found")
     location = (request.location or "").strip() or None
     lat, lng = request.user_lat, request.user_lng
-    coords = None
     words = name.split()
-    if not location and len(words) > 1:
+    coords = None
+    if len(words) > 1:
         # "가나돈카츠 연남", "연남 가나돈카츠"처럼 동네를 붙여 적었을 수 있다. 통째로 안 나오면 끝이나 앞 단어를 지역으로 본다.
-        # 어느 쪽이 동네인지 모르니 둘을 함께 넣은 검색부터 본다. 이름만으로 찾으면 "을지로 우래옥"이 아무 을지로 가게나 된다.
-        area_last = (" ".join(words[:-1]), words[-1])
-        area_first = (" ".join(words[1:]), words[0])
-        for guess, only_with_area in (((name, None), False), (area_last, True), (area_first, True), (area_last, False)):
-            coords = naver_local_search_best(*guess, lat, lng, only_with_area=only_with_area)
-            if coords:
-                name, location = guess
-                break
+        # 어느 쪽이 동네인지 모르니 둘을 함께 넣은 검색만 믿는다. 이름만으로 찾으면 "을지로 우래옥"이 아무 을지로 가게나 된다.
+        whole = _same_name_items(_naver_search_items(name), name)[0]
+        if not whole:
+            for shop, area in ((" ".join(words[:-1]), words[-1]), (" ".join(words[1:]), words[0])):
+                coords = naver_local_search_best(shop, area, lat, lng, only_with_area=True)
+                if coords:
+                    name, location = shop, area
+                    break
+    if not coords:
+        # 이름만 적었으면 같은 이름의 가게를 모두 보여 준다. 릴스에 나온 지역이 맨 앞이다.
+        coords = naver_local_search_best(name, location, lat, lng, nationwide=True)
+    if not coords:
+        return error_body("place_not_found")
     restaurant = {"name": name, "location": location, "menu": [], "category": None}
     coords, match = _match_place(restaurant, lat, lng, coords)
-    if match["confidence"] == "none":
-        return error_body("place_not_found")
     return {"success": True, "restaurants": [_entry(restaurant, coords, match)]}
 
 

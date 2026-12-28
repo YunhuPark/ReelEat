@@ -150,3 +150,103 @@ def test_lookup_reads_leading_word_as_area(search):
     body = TestClient(main.app).post("/places/lookup", json={"name": "을지로 나래옥"}).json()
     assert body["restaurants"][0]["coordinates"]["name"] == "나래옥"
     assert body["restaurants"][0]["match"]["confidence"] == "high"
+
+
+# 지도에는 지점 이름 없이 올라 있고, 검색어가 길면 네이버가 아무것도 주지 않는 가게
+GIMHAE = item("<b>백산식당</b>", "경상남도 김해시 장유동 834-1 1층", "경상남도 김해시 율하뜰천길 12 1층")
+GIMHAE_AREA = "경남 김해시 율하뜰천길 12"
+
+
+def test_branch_name_missing_on_the_map_is_found_by_address(search):
+    search({"백산식당 김해": [GIMHAE]})
+    coords, info = match("백산식당 장유율하점", GIMHAE_AREA)
+    assert coords["name"] == "백산식당"
+    assert (info["confidence"], info["reason"]) == ("high", None)
+
+
+def test_other_branch_is_confirmed_when_the_address_differs(search):
+    search({"백산식당 김해": [GIMHAE]})
+    _, info = match("백산식당 장유율하점", "경남 김해시 율하뜰천길 120")
+    assert (info["confidence"], info["reason"]) == ("low", "similar_name")
+
+
+def test_shop_from_another_area_is_only_a_question(search):
+    search({"가나돈카츠 김해": [HAEUNDAE]})
+    _, info = match("가나돈카츠", GIMHAE_AREA)
+    assert (info["confidence"], info["reason"]) == ("low", "other_area")
+
+
+@pytest.mark.parametrize("typed", ["백산식당", "백산식당 장유율하점"])
+def test_lookup_uses_the_area_read_from_the_reel(search, typed):
+    search({"백산식당 김해": [GIMHAE]})
+    body = TestClient(main.app).post("/places/lookup", json={"name": typed, "location": GIMHAE_AREA}).json()
+    assert body["restaurants"][0]["coordinates"]["name"] == "백산식당"
+
+
+def test_lookup_accepts_a_neighbourhood_typed_after_the_name(search):
+    search({"백산식당 장유": [GIMHAE]})
+    body = TestClient(main.app).post("/places/lookup", json={"name": "백산식당 장유", "location": "부산"}).json()
+    assert body["success"] is True
+
+
+@pytest.mark.parametrize("location, areas", [
+    (GIMHAE_AREA, ["김해"]), ("서울 마포구 연남동 1-2", ["연남", "마포"]), ("서울 연남", ["연남", "서울"]),
+    ("전국", []), (None, []), ("율하뜰천길 12", [])])
+def test_search_areas(location, areas):
+    assert main._search_areas(location) == areas
+
+
+@pytest.mark.parametrize("text, road", [
+    ("경상남도 김해시 율하뜰천길 12 1층", "율하뜰천길12"), ("서울 마포구 동교로23길 4-1", "동교로23길4-1"),
+    ("연남동", None), (None, None)])
+def test_road_address(text, road):
+    assert main._road_address(text) == road
+
+
+HAMAN = item("<b>백산식당</b>", "경상남도 함안군 법수면 백산리 1", "경상남도 함안군 법수면 백산길 50", lat=35.33, lng=128.36)
+GWANAK = item("<b>백산식당</b>", "서울특별시 관악구 신림동 1", "서울특별시 관악구 관악로14길 60", lat=37.47, lng=126.95)
+TAEBAEK = item("<b>태백산식당</b>", "강원특별자치도 태백시 1", "강원특별자치도 태백시 백산길 1")
+JUNK = item("박대정가든", "강원특별자치도 태백시 백산동 1", "강원특별자치도 태백시 동태백로 823")
+EVERYWHERE = {"백산식당": [JUNK], "백산식당 강원": [TAEBAEK], "백산식당 서울": [GWANAK], "백산식당 경남": [GIMHAE, HAMAN]}
+
+
+def lookup(**body):
+    body = TestClient(main.app).post("/places/lookup", json=body).json()
+    entry = body["restaurants"][0]
+    return entry["match"], [c["full_address"].split()[1] for c in entry["match"]["candidates"]]
+
+
+def test_name_alone_lists_every_shop_with_that_name(search):
+    search(EVERYWHERE)
+    info, towns = lookup(name="백산식당")
+    assert info["reason"] == "branches"
+    assert towns == ["관악구", "김해시", "함안군", "태백시"]  # 이름이 똑같은 곳이 먼저
+
+
+def test_shop_in_the_reel_area_comes_first(search):
+    search(EVERYWHERE)
+    info, towns = lookup(name="백산식당", location=GIMHAE_AREA)
+    assert towns[0] == "김해시" and len(towns) == 4
+    assert [c["location_match"] for c in info["candidates"]] == [True, False, False, False]
+
+
+def test_nearest_comes_first_without_an_area(search):
+    search(EVERYWHERE)
+    assert lookup(name="백산식당", user_lat=35.33, user_lng=128.36)[1][0] == "함안군"
+
+
+def test_typed_area_still_picks_one(search):
+    search({**EVERYWHERE, "백산식당 함안": [HAMAN]})
+    info, towns = lookup(name="백산식당 함안", location=GIMHAE_AREA)
+    assert (info["confidence"], towns) == ("high", ["함안군"])
+
+
+def test_reel_without_an_area_offers_shops_instead_of_failing(search):
+    search(EVERYWHERE)
+    _, info = match("백산식당")
+    assert (info["confidence"], len(info["candidates"])) == ("low", 4)
+
+
+def test_long_lists_are_cut(search):
+    search({f"가나돈카츠 {area}": [item("가나돈카츠", f"{area} {i}") for i in range(5)] for area in main._NATIONWIDE})
+    assert len(lookup(name="가나돈카츠")[1]) == main.MAX_LISTED

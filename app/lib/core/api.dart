@@ -12,8 +12,8 @@ abstract class ReelApi {
   Future<AnalyzeJob> startJob(String url, {LatLng? at});
   Future<AnalyzeJob> getJob(String id, {required String url});
 
-  /// 릴스에서 못 찾았을 때 이름을 직접 넣어 찾는다.
-  Future<List<Place>> lookup(String name, {LatLng? at, String? reelUrl});
+  /// 릴스에서 못 찾았을 때 이름을 직접 넣어 찾는다. [area] 는 릴스에서 읽은 지역.
+  Future<List<Place>> lookup(String name, {String? area, LatLng? at, String? reelUrl});
 }
 
 class HttpReelApi implements ReelApi {
@@ -73,12 +73,17 @@ class HttpReelApi implements ReelApi {
   }
 
   @override
-  Future<List<Place>> lookup(String name, {LatLng? at, String? reelUrl}) async {
+  Future<List<Place>> lookup(String name, {String? area, LatLng? at, String? reelUrl}) async {
     final body = await _send(
       () => _client.post(
         Uri.parse('$_base/places/lookup'),
         headers: _headers,
-        body: jsonEncode({'name': name, ..._where(at)}),
+        body: jsonEncode({
+          'name': name,
+          // 서버는 80자까지 받는다
+          if (area != null) 'location': area.length > 80 ? area.substring(0, 80) : area,
+          ..._where(at),
+        }),
       ),
       timeout: const Duration(seconds: 40), // 검색어를 바꿔 가며 찾느라 오래 걸릴 수 있다
     );

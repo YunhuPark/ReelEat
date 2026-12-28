@@ -48,7 +48,7 @@ class FakeApi implements ReelApi {
   }
 
   @override
-  Future<List<Place>> lookup(String name, {LatLng? at, String? reelUrl}) async =>
+  Future<List<Place>> lookup(String name, {String? area, LatLng? at, String? reelUrl}) async =>
       _next(lookups, lookupCalls++);
 }
 

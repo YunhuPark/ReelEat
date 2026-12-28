@@ -88,7 +88,7 @@ class DemoReelApi implements ReelApi {
   static Place _from(Place p, String url) => p.inReel(Place(name: '', reelUrl: url), match: p.match);
 
   @override
-  Future<List<Place>> lookup(String name, {LatLng? at, String? reelUrl}) async {
+  Future<List<Place>> lookup(String name, {String? area, LatLng? at, String? reelUrl}) async {
     await Future<void>.delayed(step);
     if (name.contains('없는')) {
       throw const ApiError('place_not_found', '그 이름의 가게를 찾지 못했어요. 동네 이름을 같이 적어보세요.');

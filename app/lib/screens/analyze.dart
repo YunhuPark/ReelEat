@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app.dart';
 import '../core/analyze_controller.dart';
 import '../core/models.dart';
+import '../core/naver_map.dart';
 import '../tactile/snapping_sheet.dart';
 import '../ui/theme.dart';
 import 'results.dart';
@@ -56,7 +57,7 @@ class _AnalyzeFlowState extends State<AnalyzeFlow> {
   );
   bool _started = false;
   bool _closed = false;
-  int? _saved;
+  List<Place>? _saved;
 
   @override
   void didChangeDependencies() {
@@ -80,7 +81,7 @@ class _AnalyzeFlowState extends State<AnalyzeFlow> {
 
   /// 결론이 난 릴스는 잊고, 아직 모르는 릴스는 홈에서 이어 볼 수 있게 남긴다.
   Future<void> _dismiss() async {
-    if (_saved != null) return _finish(_saved);
+    if (_saved case final saved?) return _finish(saved.length);
     final settled = _c.phase == AnalyzePhase.done ||
         _c.phase == AnalyzePhase.failed && const {'not_found', 'invalid_url'}.contains(_c.error?.code);
     await (settled ? _app.store.dropPending(widget.url) : _keep());
@@ -100,7 +101,7 @@ class _AnalyzeFlowState extends State<AnalyzeFlow> {
     unawaited(HapticFeedback.heavyImpact());
     if (!mounted) return;
     if (widget.fromShare) {
-      setState(() => _saved = places.length);
+      setState(() => _saved = places);
     } else {
       _finish(places.length);
     }
@@ -137,8 +138,8 @@ class _AnalyzeFlowState extends State<AnalyzeFlow> {
 
   Widget _sheet() {
     final Widget content;
-    if (_saved case final n?) {
-      content = _SavedBody(count: n, onDone: () => _finish(n));
+    if (_saved case final saved?) {
+      content = _SavedBody(places: saved, onDone: () => _finish(saved.length));
     } else {
       content = switch (_c.phase) {
         AnalyzePhase.running || AnalyzePhase.done =>
@@ -441,10 +442,15 @@ class _FailedBodyState extends State<_FailedBody> {
 }
 
 class _SavedBody extends StatelessWidget {
-  const _SavedBody({required this.count, required this.onDone});
+  const _SavedBody({required this.places, required this.onDone});
 
-  final int count;
+  final List<Place> places;
   final VoidCallback onDone;
+
+  Future<void> _openMap(BuildContext context, Place p) async {
+    final messenger = ScaffoldMessenger.of(context);
+    if (!await NaverMap.open(p)) messenger.showSnackBar(const SnackBar(content: Text('네이버 지도를 열지 못했어요')));
+  }
 
   @override
   Widget build(BuildContext context) =>
@@ -466,11 +472,25 @@ class _SavedBody extends StatelessWidget {
         const SizedBox(height: 20),
         Semantics(
           liveRegion: true,
-          child: Text('$count곳을 저장했어요', textAlign: TextAlign.center, style: Type.title),
+          child: Text('${places.length}곳을 저장했어요', textAlign: TextAlign.center, style: Type.title),
         ),
         const SizedBox(height: 6),
         const Text('ReelEat 앱을 열면 볼 수 있어요', textAlign: TextAlign.center, style: Type.small),
         const Spacer(),
-        FilledButton(onPressed: onDone, child: const Text('인스타로 돌아가기')),
+        const SizedBox(height: 20),
+        const Text('네이버 지도에도 저장하려면, 열린 가게에서 저장을 눌러주세요',
+            textAlign: TextAlign.center, style: Type.small),
+        const SizedBox(height: 8),
+        for (final p in places)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: FilledButton.icon(
+              onPressed: () => unawaited(_openMap(context, p)),
+              icon: const Icon(Icons.bookmark_add_outlined),
+              label: Text(places.length == 1 ? '네이버 지도에도 저장' : '${p.name} 네이버 지도에 저장',
+                  maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
+          ),
+        OutlinedButton(onPressed: onDone, child: const Text('인스타로 돌아가기')),
       ]);
 }
