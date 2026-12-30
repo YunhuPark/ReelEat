@@ -76,7 +76,7 @@ class _SavedScreenState extends State<SavedScreen> {
                 ),
               ),
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 32),
+              padding: EdgeInsets.fromLTRB(20, 0, 20, shown.isEmpty ? 32 : 8),
               sliver: shown.isEmpty
                   ? const SliverToBoxAdapter(
                       child: Padding(
@@ -105,6 +105,11 @@ class _SavedScreenState extends State<SavedScreen> {
                       ),
                     ),
             ),
+            if (shown.isNotEmpty)
+              const SliverPadding(
+                padding: EdgeInsets.fromLTRB(20, 0, 20, 32),
+                sliver: SliverToBoxAdapter(child: NaverSource(center: true)),
+              ),
           ]);
         },
       ),

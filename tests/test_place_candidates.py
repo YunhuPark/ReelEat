@@ -10,9 +10,9 @@ with patch.dict("os.environ", {"GEMINI_API_KEY": "", "INSTAGRAM_COOKIES_B64": ""
 BUSAN = {"user_lat": 35.16, "user_lng": 129.16}
 
 
-def item(title, address, road="", lat=37.56, lng=126.92, category="음식점>일식"):
+def item(title, address, road="", lat=37.56, lng=126.92, category="음식점>일식", link=""):
     return {"title": title, "address": address, "roadAddress": road, "category": category,
-            "mapy": str(int(lat * 1e7)), "mapx": str(int(lng * 1e7)), "link": ""}
+            "mapy": str(int(lat * 1e7)), "mapx": str(int(lng * 1e7)), "link": link}
 
 
 YEONNAM = item("<b>가나돈카츠</b> 연남점", "서울특별시 마포구 연남동 1", "서울특별시 마포구 동교로 1")
@@ -250,3 +250,54 @@ def test_reel_without_an_area_offers_shops_instead_of_failing(search):
 def test_long_lists_are_cut(search):
     search({f"가나돈카츠 {area}": [item("가나돈카츠", f"{area} {i}") for i in range(5)] for area in main._NATIONWIDE})
     assert len(lookup(name="가나돈카츠")[1]) == main.MAX_LISTED
+
+
+def test_candidates_keep_the_original_naver_link(search):
+    """원본으로 이동하는 링크(약관 2.2)가 후보 목록에도 있어야 한다."""
+    linked = item("<b>가나국수</b>", "서울특별시 마포구 연남동 9", link="https://naver.me/abc123")
+    search({"가나국수": [linked]})
+    body = TestClient(main.app).post("/places/lookup", json={"name": "가나국수"}).json()
+    entry = body["restaurants"][0]
+    assert entry["coordinates"]["link"] == "https://naver.me/abc123"
+    assert entry["match"]["candidates"][0]["link"] == "https://naver.me/abc123"
+
+
+def test_empty_link_stays_empty_in_candidates(search):
+    """네이버 지역 검색은 link 가 빈 값인 결과가 흔하다. 그때는 빈 문자열 그대로 둔다."""
+    search({"가나국수": [item("가나국수", "서울특별시 마포구 연남동 9")]})
+    body = TestClient(main.app).post("/places/lookup", json={"name": "가나국수"}).json()
+    assert body["restaurants"][0]["match"]["candidates"][0]["link"] == ""
+
+
+def test_local_search_makes_one_request_of_at_most_five(monkeypatch):
+    """지역 검색은 한 번에 5건·start=1 이라 display=10 이어도 두 번 부르지 않는다."""
+    calls = []
+
+    class Response:
+        status_code = 200
+
+        def json(self):
+            return {"items": [{"title": "가나국수"}] * 5}
+
+    def fake_get(url, headers=None, params=None, timeout=None):
+        calls.append((url, headers, params))
+        return Response()
+
+    monkeypatch.setattr(main.requests, "get", fake_get)
+    items = main._naver_search_items("가나국수", display=10)
+    assert len(items) == 5
+    assert len(calls) == 1
+    assert calls[0][2]["display"] == 5
+    assert calls[0][2]["start"] == 1
+    assert calls[0][0] == "https://openapi.naver.com/v1/search/local.json"
+
+
+def test_local_search_failure_returns_no_items(monkeypatch):
+    class Response:
+        status_code = 500
+
+        def json(self):
+            return {"items": []}
+
+    monkeypatch.setattr(main.requests, "get", lambda *a, **k: Response())
+    assert main._naver_search_items("가나국수") == []

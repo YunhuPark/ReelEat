@@ -78,7 +78,24 @@ class PlaceStore extends ChangeNotifier {
   }
 
   Future<void> _reload() async {
-    _places = await _readList(placesKey, Place.fromJson);
+    final loaded = await _readList(placesKey, Place.fromJson);
+    // 24시간이 지난 네이버 상세(주소·좌표·업종)는 기기에서 지운다.
+    // 이름·리스트·원본 링크·릴스 주소·가봤어요는 내 것으로 남긴다.
+    final now = _now();
+    final kept = <Place>[];
+    var purged = false;
+    for (final p in loaded) {
+      if (p.naverDetailsExpired(now)) {
+        kept.add(p.withoutNaverDetails());
+        purged = true;
+      } else {
+        kept.add(p);
+      }
+    }
+    if (purged) {
+      await _kv.write(placesKey, jsonEncode([for (final p in kept) p.toJson()]));
+    }
+    _places = purged ? kept : loaded;
     _pending = await _readList(pendingKey, PendingReel.fromJson);
     _onboarded = await _kv.read(onboardedKey) == '1';
     _seenClip = await _kv.read(seenClipKey);
@@ -106,8 +123,12 @@ class PlaceStore extends ChangeNotifier {
   Future<void> saveAll(Iterable<Place> incoming, {String? listName}) => _edit(() {
         final now = _now();
         final next = [..._places];
-        for (final p in incoming.toList().reversed) {
-          final at = next.indexWhere((x) => x.id == p.id);
+        for (final raw in incoming.toList().reversed) {
+          // 상세가 있는데 받은 시각이 없으면(옛 저장, 다른 곳에서 만든 가게) 지금 받은 것으로 친다.
+          final p = raw.naverFetchedAt == null && raw.hasNaverDetails
+              ? raw.copyWith(naverFetchedAt: now)
+              : raw;
+          final at = _indexOfSame(next, p);
           if (at < 0) {
             next.insert(0, p.copyWith(savedAt: now, listName: () => listName));
           } else {
@@ -121,6 +142,37 @@ class PlaceStore extends ChangeNotifier {
         }
         _places = next;
       });
+
+  /// 같은 가게면 그 위치. 상세를 비워 주소가 없는 저장은 이름이 같으면 같은 가게로 본다.
+  static int _indexOfSame(List<Place> list, Place p) {
+    final exact = list.indexWhere((x) => x.id == p.id);
+    if (exact >= 0) return exact;
+    return list.indexWhere((x) => (x.address == null || p.address == null) && x.name == p.name);
+  }
+
+  /// 24시간이 지나 비워 둔 네이버 상세를 새 조회 결과로 채운다.
+  /// 내가 정한 이름·리스트·릴스 링크와 저장 순서·가봤어요는 그대로 둔다.
+  Future<Place?> refreshDetails(Place old, Place fresh) async {
+    Place? updated;
+    await _edit(() {
+      var at = _places.indexWhere((p) => p.id == old.id);
+      if (at < 0) {
+        // 저장된 뒤 다시 불러오기 전에 24시간이 지나 상세가 비워졌을 수 있다.
+        at = _places.indexWhere((p) =>
+            p.name == old.name && p.reelUrl == old.reelUrl && p.savedAt == old.savedAt);
+      }
+      if (at < 0) return;
+      final next = _places[at].withNaverDetails(fresh);
+      updated = next;
+      final list = [..._places];
+      list[at] = next;
+      _places = [
+        for (var i = 0; i < list.length; i++)
+          if (i == at || list[i].id != next.id) list[i],
+      ];
+    });
+    return updated;
+  }
 
   Future<void> setVisited(String id, bool visited) => _edit(() {
         _places = [for (final p in _places) p.id == id ? p.copyWith(visited: visited) : p];

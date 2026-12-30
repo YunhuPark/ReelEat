@@ -257,4 +257,19 @@ void main() {
     await tapText(t, '다라빵집');
     expect(find.text('네이버 지도에서 보기 · 저장'), findsOneWidget);
   });
+
+  testWidgets('24시간이 지나 비워 둔 가게 정보는 상세를 열 때 다시 불러온다', (t) async {
+    final cleared = Place(
+      name: '가나국수', reelUrl: reel, savedAt: DateTime(2026, 1, 1),
+      naverFetchedAt: DateTime(2026, 1, 2),
+    );
+    final api = FakeApi(lookups: [[noodle]]);
+    final app = await open(t, api: api, saved: [cleared]);
+    await tapText(t, '가나국수');
+    await settle(t);
+    expect(api.lookupCalls, 1);
+    expect(find.text('서울 마포구'), findsOneWidget);
+    expect(app.store.places.single.address, '서울 마포구');
+    expect(find.text('NAVER 오픈 API'), findsOneWidget);
+  });
 }

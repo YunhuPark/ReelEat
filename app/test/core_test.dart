@@ -161,4 +161,35 @@ void main() {
     expect((p.id, p.visited), (noodle.id, true));
     expect(p.toJson().keys, isNot(anyOf(contains('menu'), contains('rating'), contains('phone'), contains('placeId'))));
   });
+
+  test('서버가 준 원본 링크와 받은 시각을 가게에 담고, 링크가 없으면 지도 검색으로 연다', () {
+    final at = DateTime(2026, 1, 1, 9);
+    final p = Place.fromApi({
+      'data': {'name': '가나국수', 'category': '한식'},
+      'coordinates': {'name': '가나국수', 'full_address': '서울 마포구', 'lat': 37.56, 'lng': 126.92,
+        'naver_category': '한식>국수', 'link': 'https://naver.me/abc'},
+    }, now: at)!;
+    expect((p.link, p.naverFetchedAt), ('https://naver.me/abc', at));
+    final again = Place.fromJson(jsonDecode(jsonEncode(p.toJson())))!;
+    expect((again.link, again.naverFetchedAt), (p.link, p.naverFetchedAt));
+    expect(NaverSource(place: p).originalUri, Uri.parse('https://naver.me/abc'));
+    expect(NaverSource(place: const Place(name: '가나국수')).originalUri,
+        NaverMap.webUri(const Place(name: '가나국수')));
+  });
+
+  test('상세는 24시간이 지나면 만료되고, 이름·원본 링크·릴스 주소는 남긴다', () {
+    final at = DateTime(2026, 1, 1, 9);
+    final p = Place.fromApi({
+      'data': {'name': '가나국수'},
+      'coordinates': {'name': '가나국수', 'full_address': '서울 마포구', 'lat': 37.56, 'lng': 126.92,
+        'naver_category': '한식>국수', 'link': 'https://naver.me/abc'},
+    }, now: at, reelUrl: reel)!;
+    expect(p.naverDetailsExpired(at.add(const Duration(hours: 23))), isFalse);
+    expect(p.naverDetailsExpired(at.add(const Duration(hours: 24))), isTrue);
+    final cleared = p.withoutNaverDetails();
+    expect((cleared.name, cleared.link, cleared.reelUrl), ('가나국수', 'https://naver.me/abc', reel));
+    expect((cleared.address, cleared.lat, cleared.lng, cleared.category, cleared.kind),
+        (null, null, null, null, null));
+    expect(cleared.needsNaverRefresh, isTrue);
+  });
 }

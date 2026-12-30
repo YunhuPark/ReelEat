@@ -179,6 +179,10 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
               ],
               const SizedBox(height: 28),
+              if (places.isNotEmpty) ...[
+                const NaverSource(center: true),
+                const SizedBox(height: 4),
+              ],
               const PrivacyLink(),
             ],
           );

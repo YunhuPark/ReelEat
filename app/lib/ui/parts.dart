@@ -1,9 +1,11 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../core/config.dart';
 import '../core/device.dart';
 import '../core/models.dart';
+import '../core/naver_map.dart';
 import '../tactile/hero_card.dart';
 import 'theme.dart';
 
@@ -239,4 +241,74 @@ class PrivacyLink extends StatelessWidget {
           child: const Text('개인정보처리방침', style: Type.small),
         ),
       );
+}
+
+/// 네이버 검색 API 출처 표시.
+///
+/// 검색 약관: 네이버 BI 가이드에 따라 출처를 표시하고, 원본으로 이동할 수 있는 링크를 함께 준다.
+/// 'NAVER 오픈 API' 표기는 BI 가이드의 텍스트 표기이고, 화면에서 가장 크게 보이지 않게 작게 쓴다.
+/// [place] 를 주면 그 가게의 원본 링크(네이버가 준 link, 비어 있으면 네이버 지도 검색 주소)도 연다.
+class NaverSource extends StatelessWidget {
+  const NaverSource({super.key, this.place, this.center = false, this.linkOnly = false});
+
+  final Place? place;
+  final bool center;
+
+  /// 출처 표기는 목록 아래에 한 번만 두고, 카드에는 원본 링크만 작게 둘 때.
+  final bool linkOnly;
+
+  static final guideUri = Uri.parse('https://developers.naver.com');
+
+  /// 네이버가 준 원본 링크. 지역 검색은 비어 있는 결과가 흔해(공식 예시도 빈 값)
+  /// 그때는 이름과 주소로 만든 네이버 지도 검색 주소를 연다.
+  Uri? get originalUri {
+    final p = place;
+    if (p == null) return null;
+    final link = p.link;
+    final direct = link == null ? null : Uri.tryParse(link);
+    return direct != null && direct.hasScheme ? direct : NaverMap.webUri(p);
+  }
+
+  static Future<void> _open(BuildContext context, Uri uri) async {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    var ok = false;
+    try {
+      ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } on PlatformException {
+      ok = false;
+    }
+    if (!ok) messenger?.showSnackBar(const SnackBar(content: Text('링크를 열지 못했어요')));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final uri = originalUri;
+    final linkStyle = Type.small.copyWith(
+      color: Tone.body,
+      fontWeight: FontWeight.w600,
+      decoration: TextDecoration.underline,
+      decorationColor: Tone.edge,
+    );
+    Widget tap(Uri target, Widget child) => Semantics(
+          link: true,
+          child: InkWell(
+            onTap: () => _open(context, target),
+            borderRadius: BorderRadius.circular(4),
+            child: Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: child),
+          ),
+        );
+    return Wrap(
+      alignment: center ? WrapAlignment.center : WrapAlignment.start,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 8,
+      runSpacing: 2,
+      children: [
+        if (!linkOnly) ...[
+          tap(guideUri, Text('NAVER 오픈 API', style: linkStyle)),
+          const Text('출처: 네이버 검색 API', style: Type.small),
+        ],
+        if (uri != null) tap(uri, Text('원본 보기 →', style: linkStyle.copyWith(color: Tone.accent))),
+      ],
+    );
+  }
 }

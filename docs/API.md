@@ -40,7 +40,7 @@
   "query": { "name": "가나돈카츠", "location": "마포구" },
   "candidates": [
     { "name": "가나돈카츠 연남점", "full_address": "서울특별시 마포구 …", "lat": 37.56, "lng": 126.92,
-      "category": "일식", "location_match": true }
+      "category": "일식", "link": "https://…", "location_match": true }
   ]
 }
 ```
@@ -55,6 +55,7 @@
 | `none` | `not_found` | 지도에 없음 | 위치 모름으로 표시 |
 
 - `candidates` 는 그럴듯한 순서로 최대 5곳이고, 첫 번째가 `coordinates` 의 가게입니다. 네이버 지역 검색에서 나온 경우에만 있습니다.
+- `coordinates.link` 와 `candidates[].link` 는 네이버 지역 검색이 준 원본 링크입니다. 비어 있는 경우가 흔하며, 앱은 그때 이름과 주소로 만든 네이버 지도 검색 주소를 원본 링크로 씁니다.
 - 지역이 "전국"처럼 적힌 릴스는 내 위치에서 가장 가까운 지점을 `high` 로 고릅니다.
 
 ## `POST /analyze/jobs` · `GET /analyze/jobs/{job_id}` (비동기 분석)

@@ -119,6 +119,7 @@ class _ResultsViewState extends State<ResultsView> {
                 onCheck: () => unawaited(_check(p)),
               ),
             ),
+          const NaverSource(),
         ],
       ),
       bottomNavigationBar: Material(
@@ -196,7 +197,12 @@ class _ResultCard extends StatelessWidget {
               const SizedBox(width: 12),
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(name, style: Type.name),
+                  Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Expanded(child: Text(name, style: Type.name)),
+                    const SizedBox(width: 8),
+                    // 카드마다 원본으로 가는 링크를 이름 줄에 작게 둔다.
+                    NaverSource(place: place, linkOnly: true),
+                  ]),
                   const SizedBox(height: 2),
                   Text(meta, style: Type.small),
                   if (check)

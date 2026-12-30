@@ -239,6 +239,8 @@ class _CandidateCard extends StatelessWidget {
                     if (candidate.inArea)
                       Text('릴스에 나온 지역이에요',
                           style: Type.small.copyWith(color: Tone.ok, fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 6),
+                    NaverSource(place: candidate.place),
                   ]),
                 ),
                 if (km case final km?) ...[
