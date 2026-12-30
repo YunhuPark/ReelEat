@@ -32,6 +32,51 @@ class DetailScreen extends StatefulWidget {
 
 class _DetailScreenState extends State<DetailScreen> {
   late final App _app = AppScope.of(context);
+  late String _id = widget.id;
+  bool _started = false;
+  bool _refreshing = false;
+  bool _refreshFailed = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+    // 24시간이 지나 비워 둔 가게 정보(주소·좌표·업종)는 화면을 열 때 다시 불러온다.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final p = _app.store.byId(_id);
+      if (p != null && (p.needsNaverRefresh || p.naverDetailsExpired(DateTime.now()))) {
+        unawaited(_refresh(p));
+      }
+    });
+  }
+
+  Future<void> _refresh(Place old) async {
+    if (_refreshing) return;
+    setState(() {
+      _refreshing = true;
+      _refreshFailed = false;
+    });
+    Place? fresh;
+    try {
+      final found = await _app.api.lookup(old.name, at: widget.here);
+      fresh = found.isEmpty ? null : found.first;
+    } on ApiError {
+      fresh = null;
+    }
+    if (!mounted) return;
+    Place? updated;
+    if (fresh != null && fresh.hasNaverDetails) {
+      updated = await _app.store.refreshDetails(old, fresh);
+    }
+    if (!mounted) return;
+    setState(() {
+      _refreshing = false;
+      _refreshFailed = updated == null;
+      if (updated != null) _id = updated.id;
+    });
+  }
 
   Future<void> _launch(Uri uri) async {
     final messenger = ScaffoldMessenger.of(context);
@@ -71,7 +116,7 @@ class _DetailScreenState extends State<DetailScreen> {
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: _app.store,
         builder: (context, _) {
-          final p = _app.store.byId(widget.id);
+          final p = _app.store.byId(_id);
           // 지운 직후 화면이 닫히는 동안.
           if (p == null) return const Scaffold();
           return Scaffold(
@@ -107,6 +152,7 @@ class _DetailScreenState extends State<DetailScreen> {
 
   List<Widget> _body(Place p) {
     final km = kmBetween(widget.here, p);
+    final stale = p.needsNaverRefresh || p.naverDetailsExpired(DateTime.now());
     return [
       Text([?p.kind ?? p.category, ?p.listName].join(' · '),
           style: Type.small.copyWith(color: Tone.accent, fontWeight: FontWeight.w700)),
@@ -120,6 +166,16 @@ class _DetailScreenState extends State<DetailScreen> {
           Expanded(child: Text(p.address!, style: Type.text)),
         ]),
       ],
+      if (stale || _refreshing || _refreshFailed) ...[
+        const SizedBox(height: 12),
+        _RefreshNotice(
+          refreshing: _refreshing,
+          failed: _refreshFailed,
+          onRetry: () => unawaited(_refresh(p)),
+        ),
+      ],
+      const SizedBox(height: 10),
+      NaverSource(place: p),
       const SizedBox(height: 20),
       IntrinsicHeight(
         child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 8, children: [
@@ -134,6 +190,44 @@ class _DetailScreenState extends State<DetailScreen> {
         ]),
       ),
     ];
+  }
+}
+
+/// 오래돼 비워 둔 가게 정보를 다시 불러오는 중이거나, 불러오지 못했을 때 보여 준다.
+class _RefreshNotice extends StatelessWidget {
+  const _RefreshNotice({required this.refreshing, required this.failed, required this.onRetry});
+
+  final bool refreshing;
+  final bool failed;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    if (refreshing) {
+      return Notice(
+        child: Row(spacing: 10, children: [
+          const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+          const Expanded(child: Text('가게 정보를 다시 불러오는 중…', style: Type.small)),
+        ]),
+      );
+    }
+    return Notice(
+      child: Row(children: [
+        Expanded(
+          child: Text(
+            failed
+                ? '가게 정보를 다시 불러오지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.'
+                : '가게 정보는 24시간이 지나면 지우고, 볼 때 다시 불러와요.',
+            style: Type.small,
+          ),
+        ),
+        TextButton(
+          onPressed: onRetry,
+          style: TextButton.styleFrom(foregroundColor: Tone.accent),
+          child: const Text('다시 불러오기'),
+        ),
+      ]),
+    );
   }
 }
 

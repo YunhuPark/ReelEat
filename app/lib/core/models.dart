@@ -77,8 +77,14 @@ class Place {
     this.savedAt,
     this.visited = false,
     this.listName,
+    this.link,
+    this.naverFetchedAt,
     this.match,
   });
+
+  /// 네이버 검색에서 받은 상세(주소·좌표·업종)를 기기에 둘 수 있는 시간.
+  /// 검색 특약 2.4: 기기 보관은 24시간 또는 새 질의까지.
+  static const naverDetailTtl = Duration(hours: 24);
 
   final String name;
   final String? category;
@@ -96,6 +102,14 @@ class Place {
   /// 내가 만든 리스트 이름. null 이면 기본(가고싶어요)에만 있다.
   final String? listName;
 
+  /// 네이버가 준 원본 링크. 비어 있는 결과가 흔하다.
+  /// 없으면 [NaverMap.webUri] 로 만든 지도 검색 주소를 원본 링크로 쓴다.
+  final String? link;
+
+  /// 네이버 검색에서 상세(주소·좌표·업종)를 마지막으로 받은 때.
+  /// 이 시각에서 24시간이 지나면 상세만 지우고, 볼 때 다시 불러온다.
+  final DateTime? naverFetchedAt;
+
   /// 결과 화면에서만 쓴다. 저장하면 사라진다([copyWith], [toJson]).
   final PlaceMatch? match;
 
@@ -106,9 +120,54 @@ class Place {
 
   bool get located => lat != null && lng != null;
 
+  /// 네이버에서 받은 상세(주소·좌표·업종)가 있는지.
+  bool get hasNaverDetails =>
+      address != null || lat != null || lng != null || category != null || kind != null;
+
+  /// 받은 지 24시간이 지났거나, 언제 받았는지 모르는 옛 저장이라 상세를 지워야 하는지.
+  bool naverDetailsExpired(DateTime now) =>
+      hasNaverDetails &&
+      (naverFetchedAt == null || !now.isBefore(naverFetchedAt!.add(naverDetailTtl)));
+
+  /// 상세를 비워 둔 저장. 화면을 열 때 다시 불러와야 한다.
+  bool get needsNaverRefresh => !hasNaverDetails && naverFetchedAt != null;
+
+  /// 네이버 상세만 비운 사본. 내가 정한 이름·리스트·릴스 주소·원본 링크는 남긴다.
+  /// 받은 시각은 "다시 불러와야 함" 표시로 남겨 둔다(다시 불러오면 새 시각이 된다).
+  Place withoutNaverDetails() => Place(
+        name: name,
+        reelUrl: reelUrl,
+        thumbnailUrl: thumbnailUrl,
+        savedAt: savedAt,
+        visited: visited,
+        listName: listName,
+        link: link,
+        naverFetchedAt: naverFetchedAt ?? DateTime.fromMillisecondsSinceEpoch(0),
+      );
+
+  /// 네이버 상세(주소·좌표·업종)만 새 조회 결과로 바꾼다.
+  /// 내가 정한 이름·리스트·릴스 링크는 그대로 둔다.
+  Place withNaverDetails(Place fresh) => Place(
+        name: name,
+        category: fresh.category ?? category,
+        kind: fresh.kind ?? kind,
+        address: fresh.address ?? address,
+        lat: fresh.lat ?? lat,
+        lng: fresh.lng ?? lng,
+        reelUrl: reelUrl,
+        thumbnailUrl: thumbnailUrl,
+        savedAt: savedAt,
+        visited: visited,
+        listName: listName,
+        link: link ?? fresh.link,
+        naverFetchedAt: fresh.hasNaverDetails
+            ? (fresh.naverFetchedAt ?? DateTime.now())
+            : naverFetchedAt,
+      );
+
   /// 분석·검색 응답의 restaurants[] 항목 하나.
   /// 이름이 없으면 저장할 수 없으므로 null.
-  static Place? fromApi(Object? item, {String? reelUrl, String? thumbnailUrl}) {
+  static Place? fromApi(Object? item, {String? reelUrl, String? thumbnailUrl, DateTime? now}) {
     if (item is! Map) return null;
     final data = item['data'] is Map ? item['data'] as Map : const {};
     final at = item['coordinates'] is Map ? item['coordinates'] as Map : const {};
@@ -119,15 +178,21 @@ class Place {
     // 가게를 못 찾으면 서버는 동네 좌표만 준다. 가게 위치로 쓰면 거리와 지도가 틀린다.
     final found = match?.level != MatchLevel.none;
     final located = found && lat != null && lng != null && (lat != 0 || lng != 0);
+    final category = _text(data['category']) ?? _text(at['category']);
+    final kind = found ? _text(_text(at['naver_category'])?.split('>').last) : null;
+    final address = (found ? _text(at['full_address']) : null) ?? _text(data['location']);
+    final hasDetails = address != null || located || category != null || kind != null;
     return Place(
       name: name,
-      category: _text(data['category']) ?? _text(at['category']),
-      kind: found ? _text(_text(at['naver_category'])?.split('>').last) : null,
-      address: (found ? _text(at['full_address']) : null) ?? _text(data['location']),
+      category: category,
+      kind: kind,
+      address: address,
       lat: located ? lat : null,
       lng: located ? lng : null,
       reelUrl: reelUrl,
       thumbnailUrl: thumbnailUrl,
+      link: _text(at['link']),
+      naverFetchedAt: hasDetails ? (now ?? DateTime.now()) : null,
       match: match,
     );
   }
@@ -142,6 +207,8 @@ class Place {
         lng: lng,
         reelUrl: source.reelUrl,
         thumbnailUrl: source.thumbnailUrl,
+        link: link,
+        naverFetchedAt: naverFetchedAt ?? (hasNaverDetails ? DateTime.now() : null),
         match: match,
       );
 
@@ -159,6 +226,8 @@ class Place {
       savedAt: DateTime.tryParse(_text(json['savedAt']) ?? ''),
       visited: json['visited'] == true,
       listName: _text(json['listName']),
+      link: _text(json['link']),
+      naverFetchedAt: DateTime.tryParse(_text(json['naverFetchedAt']) ?? ''),
     );
   }
 
@@ -174,9 +243,11 @@ class Place {
         'savedAt': savedAt?.toIso8601String(),
         'visited': visited,
         'listName': listName,
+        'link': link,
+        'naverFetchedAt': naverFetchedAt?.toIso8601String(),
       };
 
-  Place copyWith({DateTime? savedAt, bool? visited, String? Function()? listName}) => Place(
+  Place copyWith({DateTime? savedAt, bool? visited, String? Function()? listName, DateTime? naverFetchedAt}) => Place(
         name: name,
         category: category,
         kind: kind,
@@ -188,6 +259,8 @@ class Place {
         savedAt: savedAt ?? this.savedAt,
         visited: visited ?? this.visited,
         listName: listName == null ? this.listName : listName(),
+        link: link,
+        naverFetchedAt: naverFetchedAt ?? this.naverFetchedAt,
       );
 }
 

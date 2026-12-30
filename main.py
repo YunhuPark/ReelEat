@@ -541,38 +541,34 @@ JSON만 반환: {"name":"...","location":"...","menu":[...],"category":"..."}
 
 
 def _naver_search_items(query: str, display: int = 5) -> list:
-    """Naver local search. API 1회 최대 5건 → display>5이면 페이지네이션."""
-    _PER_PAGE = 5
-    all_items: list = []
-    pages = math.ceil(display / _PER_PAGE)
-    for page in range(pages):
-        start = page * _PER_PAGE + 1
-        try:
-            res = requests.get(
-                "https://openapi.naver.com/v1/search/local.json",
-                headers={
-                    "X-Naver-Client-Id": NAVER_SEARCH_CLIENT_ID,
-                    "X-Naver-Client-Secret": NAVER_SEARCH_CLIENT_SECRET,
-                },
-                params={"query": query, "display": _PER_PAGE, "start": start},
-                timeout=10
-            )
-            if res.status_code == 200:
-                items = res.json().get("items", [])
-                all_items.extend(items)
-                if len(items) < _PER_PAGE:
-                    break
-            elif res.status_code == 429:
-                print(f"Naver API 할당량 초과 (429). 잠시 대기 후 재시도.")
-                time.sleep(2)
-                break
-            else:
-                print(f"Naver search HTTP {res.status_code}")
-                break
-        except Exception as e:
-            print(f"Naver search error (start={start}): {type(e).__name__}")  # 오류 문구의 주소에 검색어가 들어 있다
-            break
-    return all_items
+    """Naver local search. 지역 검색은 한 번에 최대 5건, start 는 1만 받는다.
+
+    예전에는 display=10 이면 2페이지(start=6)를 한 번 더 불렀는데, 지역 검색이 거절해
+    아무것도 못 받고 호출만 두 배로 썼다. 지금은 몇 건을 원하든 한 번만 부른다.
+    (2027-01-25 부터 개발자센터 검색 API 는 하루 5,000건이라 요청을 아낀다.)
+    """
+    per_page = min(display, 5)
+    start = 1
+    try:
+        res = requests.get(
+            "https://openapi.naver.com/v1/search/local.json",
+            headers={
+                "X-Naver-Client-Id": NAVER_SEARCH_CLIENT_ID,
+                "X-Naver-Client-Secret": NAVER_SEARCH_CLIENT_SECRET,
+            },
+            params={"query": query, "display": per_page, "start": start},
+            timeout=10
+        )
+        if res.status_code == 200:
+            return res.json().get("items", [])
+        elif res.status_code == 429:
+            print(f"Naver API 할당량 초과 (429). 잠시 대기 후 재시도.")
+            time.sleep(2)
+        else:
+            print(f"Naver search HTTP {res.status_code}")
+    except Exception as e:
+        print(f"Naver search error: {type(e).__name__}")  # 오류 문구의 주소에 검색어가 들어 있다
+    return []
 
 
 def get_city_from_gps(lat: float, lng: float) -> str | None:
@@ -728,7 +724,8 @@ def _search_nationwide(name: str, areas: list[str]) -> list:
 
 MAX_CANDIDATES = 5
 MAX_LISTED = 20
-_CANDIDATE_KEYS = ("name", "full_address", "lat", "lng", "category")
+# 후보에도 원본으로 이동하는 링크(link)를 함께 준다. (검색 특약 2.2: 출처 표시 + 원본 이동 링크)
+_CANDIDATE_KEYS = ("name", "full_address", "lat", "lng", "category", "link")
 
 
 def _match_info(reason: str | None = None, candidates: list | None = None) -> dict:
@@ -771,7 +768,7 @@ def naver_local_search_best(name: str, location: str = None,
 
     found, exact, query = [], False, name
     for query in queries:
-        found, exact = _same_name_items(_naver_search_items(query, display=10), name)
+        found, exact = _same_name_items(_naver_search_items(query), name)
         if found:
             break
 
@@ -790,7 +787,7 @@ def naver_local_search_best(name: str, location: str = None,
             query = f"{shop} {area}"
             if query in queries:
                 continue
-            found, exact = _same_name_items(_naver_search_items(query, display=10), shop)
+            found, exact = _same_name_items(_naver_search_items(query), shop)
             found = [it for it in found if _location_hits(it, [area])]
             if found:
                 renamed = shop != name
