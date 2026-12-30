@@ -398,16 +398,60 @@ Return JSON:
         return {"error": "ai_unavailable", "retry_after": 60}
     return {"error": "ai_unavailable", "retry_after": 30}
 
-def _parse_gemini_json(text: str) -> dict:
+def _gemini_object(text: str) -> dict:
+    if not isinstance(text, str):
+        raise ValueError("Missing JSON response")
     content = text.replace("```json", "").replace("```", "").strip()
-    start = content.find('{')
-    end = content.rfind('}')
-    if start == -1 or end == -1 or end <= start:
-        raise ValueError("No JSON object")
-    parsed = json.loads(content[start:end+1])
+    parsed = json.loads(content)
+    if not isinstance(parsed, dict):
+        raise ValueError("Expected JSON object")
+    return parsed
+
+
+def _optional_text(value) -> str | None:
+    return (value.strip() or None) if isinstance(value, str) else None
+
+
+def _restaurant_data(raw: dict) -> dict:
+    """Keep only fields the app understands, without stringifying arbitrary JSON."""
+    menu = []
+    for item in raw.get("menu") if isinstance(raw.get("menu"), list) else []:
+        if isinstance(item, str):
+            entry = item.strip()
+        elif isinstance(item, dict):
+            name = _optional_text(item.get("name")) or _optional_text(item.get("item"))
+            if not name:
+                continue
+            price = item.get("price")
+            if isinstance(price, str):
+                price = price.strip()
+            elif type(price) in (int, float) and (type(price) is int or math.isfinite(price)):
+                price = str(price)
+            else:
+                price = ""
+            entry = f"{name} {price}".strip()
+        else:
+            continue
+        if entry:
+            menu.append(entry)
+    return {"name": _optional_text(raw.get("name")),
+            "location": _optional_text(raw.get("location")),
+            "category": _optional_text(raw.get("category")), "menu": menu}
+
+
+def _parse_gemini_json(text: str) -> dict:
+    parsed = _gemini_object(text)
     if "restaurants" not in parsed and ("name" in parsed or "location" in parsed):
         parsed = {"restaurants": [parsed]}
-    return parsed
+    if "restaurants" not in parsed:
+        raise ValueError("Missing restaurants")
+    raw = parsed["restaurants"]
+    if raw is None:
+        raw = []
+    if not isinstance(raw, list):
+        raise ValueError("Expected restaurants list")
+    restaurants = [_restaurant_data(r) for r in raw if isinstance(r, dict)]
+    return {"restaurants": [r for r in restaurants if r["name"]]}
 
 
 # ── 3. 영상 프레임 분석 (폴백) ────────────────────────────────────────────────────
@@ -524,12 +568,7 @@ JSON만 반환: {"name":"...","location":"...","menu":[...],"category":"..."}
             try:
                 response = client.models.generate_content(model=model, contents=contents)
                 print(f"Frame analysis ({model}): {len(response.text or '')} chars")
-                content = response.text.replace("```json", "").replace("```", "").strip()
-                start = content.find('{')
-                end = content.rfind('}')
-                if start != -1 and end != -1:
-                    return json.loads(content[start:end+1])
-                break
+                return _restaurant_data(_gemini_object(response.text))
             except Exception as e:
                 print(f"Frame Gemini error ({model}): {e}")
     except Exception as e:
@@ -1074,21 +1113,6 @@ def _extract_reel_restaurants(request: AnalysisRequest, progress=_no_progress) -
             frame_info = {}  # 이미 사용됨
         else:
             return error_body("not_found")
-
-    # Normalize menu items (Gemini sometimes returns dicts instead of strings)
-    for restaurant in restaurants_raw:
-        raw_menu = restaurant.get('menu') or []
-        normalized = []
-        for item in raw_menu:
-            if isinstance(item, dict):
-                name = str(item.get('name') or item.get('item') or '').strip()
-                price = str(item.get('price') or '').strip()
-                entry = f"{name} {price}".strip() if price else name
-                if entry:
-                    normalized.append(entry)
-            elif item:
-                normalized.append(str(item).strip())
-        restaurant['menu'] = normalized
 
     needs_fallback = any(not r.get("location") for r in restaurants_raw)
     if needs_fallback and not location_tag and not hashtag_location and not frame_info:
