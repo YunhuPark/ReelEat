@@ -65,6 +65,37 @@ def test_frame_retries_bad_structure_and_preserves_location_only(model):
         assert generate.call_count == 2
 
 
+@pytest.mark.parametrize('payload', [{}, {'unrelated': 'text'},
+    {'name': None, 'location': None}, {'name': ' ', 'location': '\t'},
+    {'name': [], 'location': 123}, {'category': '카페', 'menu': ['차']}])
+def test_frame_retries_objects_without_a_name_or_location(model, payload):
+    with patch.object(model, 'generate_content', side_effect=[
+        SimpleNamespace(text=json.dumps(payload)),
+        SimpleNamespace(text='{"name":null,"location":"연남동"}')]) as generate:
+        result = main.analyze_frames_with_gemini([b'jpg'])
+    assert result['location'] == '연남동'
+    assert result['name'] is None
+    assert generate.call_count == 2
+
+
+def test_all_empty_frame_responses_remain_unavailable(model):
+    with patch.object(model, 'generate_content', return_value=SimpleNamespace(text='{}')) as generate:
+        assert main.analyze_frames_with_gemini([b'jpg']) == {}
+    assert generate.call_count == 2
+
+
+def test_caption_fallback_can_recover_after_an_empty_frame_object(monkeypatch, model):
+    monkeypatch.setattr(main, 'get_reel_info', lambda url: ('합성 캡션', None, None))
+    monkeypatch.setattr(main, 'analyze_text_with_gemini', lambda *args, **kwargs: {'restaurants': []})
+    monkeypatch.setattr(main, 'extract_frames_from_video', lambda url: [b'jpg'])
+    with patch.object(model, 'generate_content', side_effect=[
+        SimpleNamespace(text='{}'),
+        SimpleNamespace(text='{"name":"가상식당","location":"연남동"}')]):
+        result = main._extract_reel_restaurants(main.AnalysisRequest(url='https://www.instagram.com/reel/validation/'))
+    assert result['success'] is True
+    assert [r['name'] for r in result['restaurants_raw']] == ['가상식당']
+
+
 @pytest.mark.parametrize('endpoint', ['/analyze', '/analyze/jobs'])
 def test_mixed_model_records_work_for_sync_and_jobs(monkeypatch, model, endpoint):
     monkeypatch.setattr(model, 'generate_content', lambda **k: SimpleNamespace(text=json.dumps({

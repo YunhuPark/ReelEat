@@ -568,7 +568,10 @@ JSON만 반환: {"name":"...","location":"...","menu":[...],"category":"..."}
             try:
                 response = client.models.generate_content(model=model, contents=contents)
                 print(f"Frame analysis ({model}): {len(response.text or '')} chars")
-                return _restaurant_data(_gemini_object(response.text))
+                restaurant = _restaurant_data(_gemini_object(response.text))
+                if not (restaurant['name'] or restaurant['location']):
+                    raise ValueError("Frame response has no restaurant name or location")
+                return restaurant
             except Exception as e:
                 print(f"Frame Gemini error ({model}): {e}")
     except Exception as e:
